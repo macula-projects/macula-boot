@@ -57,6 +57,7 @@ import org.springframework.security.oauth2.server.resource.authentication.Bearer
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 /**
  * 将 OAuth、API Key 和 HMAC 的已验证身份统一转换为下游可验证的 JWT。
@@ -103,14 +104,19 @@ public class AddJwtGlobalFilter implements GlobalFilter, Ordered {
     @NullMarked
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         return Mono.defer(() -> resolvePrincipal(exchange)
-                .map(principal -> {
+                .flatMap(principal -> {
                     boolean hmac = principal == exchange.getAttribute(GatewayConstants.HMAC_PRINCIPAL_ATTRIBUTE);
+                    // 独立调度阻塞 Redis 操作，避免继承认证上游取消时的线程中断。
+                    return Mono.fromCallable(() -> generateJwtToken(principal, hmac))
+                            .subscribeOn(Schedulers.boundedElastic());
+                })
+                .map(jwt -> {
                     ServerHttpRequest request = exchange.getRequest();
                     request = request.mutate()
                             .uri(UriComponentsBuilder.fromUri(request.getURI())
                                     .replaceQueryParam(SecurityConstants.QUERY_AUTHORIZATION_KEY).build(true).toUri())
                             .header(SecurityConstants.AUTHORIZATION_KEY,
-                                    SecurityConstants.TOKEN_PREFIX + generateJwtToken(principal, hmac))
+                                    SecurityConstants.TOKEN_PREFIX + jwt)
                             .build();
                     return exchange.mutate().request(request).build();
                 })
