@@ -29,11 +29,15 @@ import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.HashSet;
@@ -125,6 +129,37 @@ class AddJwtGlobalFilterTest {
         assertThatThrownBy(() -> filter.filter(exchange, ignored -> Mono.empty()).block())
             .isInstanceOf(BadCredentialsException.class);
         verifyNoInteractions(encoder, redis);
+    }
+
+    /** 认证结果发出后，上游取消造成的线程中断不得影响派生 JWT 的 Redis 读取。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void readsJwtCacheIndependentlyOfInterruptedPrincipalPublisher() {
+        RedisTemplate<String, Object> redis = mock(RedisTemplate.class);
+        ValueOperations<String, Object> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.get(anyString())).thenAnswer(invocation -> {
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+            return "cached-jwt";
+        });
+        var filter = new AddJwtGlobalFilter(mock(JwtEncoder.class), ignored -> { }, redis);
+        var principal = new DefaultOAuth2AuthenticatedPrincipal("user", Map.of("sub", "user"),
+            AuthorityUtils.NO_AUTHORITIES);
+        var token = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "oauth", null, null);
+        var authentication = new BearerTokenAuthentication(principal, token, AuthorityUtils.NO_AUTHORITIES);
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/orders")
+            .header("Authorization", "Bearer oauth"));
+        var scheduler = Schedulers.newBoundedElastic(1, 10, "interrupted-principal");
+        try {
+            Mono<SecurityContext> context = Flux.<SecurityContext>just(new SecurityContextImpl(authentication))
+                .doOnCancel(() -> Thread.currentThread().interrupt()).subscribeOn(scheduler).next();
+            filter.filter(exchange, forwarded -> {
+                assertThat(forwarded.getRequest().getHeaders().getFirst("Authorization")).isEqualTo("Bearer cached-jwt");
+                return Mono.empty();
+            }).contextWrite(ReactiveSecurityContextHolder.withSecurityContext(context)).block(Duration.ofSeconds(5));
+        } finally {
+            scheduler.dispose();
+        }
     }
 
     /** 缺失、空白或不可信的 OAuth 认证上下文必须返回认证错误，不能产生空指针或继续转发。 */
