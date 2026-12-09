@@ -28,6 +28,9 @@ import dev.macula.boot.starter.cloud.gateway.filter.ProtectUrlsEndpointFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.RmOpaqueTokenEndpointFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.SignCheckGlobalFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.TraceIdGlobalFilter;
+import dev.macula.boot.starter.cloud.gateway.mfa.SensitiveMfaGlobalFilter;
+import dev.macula.boot.starter.cloud.gateway.mfa.SensitiveMfaIamClient;
+import dev.macula.boot.starter.cloud.gateway.mfa.SensitiveMfaProofCache;
 import dev.macula.boot.starter.cloud.gateway.security.ResourceServerConfiguration;
 import io.micrometer.tracing.Tracer;
 import lombok.RequiredArgsConstructor;
@@ -35,13 +38,17 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.jspecify.annotations.Nullable;
 import org.springframework.web.cors.reactive.CorsConfigurationSource;
+import org.springframework.web.reactive.function.client.WebClient;
 
 /**
  * <p>
@@ -61,6 +68,58 @@ public class GatewayAutoConfiguration {
     @ConditionalOnProperty(value = "macula.cloud.gray.enabled", havingValue = "true", matchIfMissing = true)
     public GrayscalePublishGlobalFilter grayscalePublishGlobalFilter(GatewayProperties gatewayProperties) {
         return new GrayscalePublishGlobalFilter(gatewayProperties);
+    }
+
+    /**
+     * 装配可替换的敏感场景匹配器。配置为空时无匹配结果。
+     *
+     * @param properties 网关配置
+     * @return 敏感场景匹配器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public SensitiveUrlMatcher sensitiveUrlMatcher(GatewayProperties properties) {
+        return new SensitiveUrlMatcher(properties);
+    }
+
+    /**
+     * 装配默认的受管 IAM 客户端，允许平台提供自己的实现。
+     *
+     * @param resourceServer OAuth2 资源服务器配置，复用 Token 内省配置
+     * @return 敏感业务检查客户端
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+    public SensitiveMfaIamClient sensitiveMfaIamClient(OAuth2ResourceServerProperties resourceServer) {
+        var opaque = resourceServer.getOpaquetoken();
+        return new SensitiveMfaIamClient(opaque.getIntrospectionUri(), opaque.getClientId(),
+            opaque.getClientSecret(), WebClient.builder().build());
+    }
+
+    /** 使用 Gateway 共享 Redis 缓存 IAM 已验证通过的证明。 */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+    public SensitiveMfaProofCache sensitiveMfaProofCache(RedisTemplate<String, Object> redisTemplate) {
+        return new SensitiveMfaProofCache(redisTemplate);
+    }
+
+    /**
+     * 装配 Starter 的敏感接口过滤器。没有配置敏感路径时请求直接进入后续链路。
+     *
+     * @param matcher 敏感场景匹配器
+     * @param properties 请求保护与缓存上限配置
+     * @param iam 受管 IAM 客户端
+     * @param cache 网关证明缓存
+     * @return 敏感接口过滤器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+    public SensitiveMfaGlobalFilter sensitiveMfaGlobalFilter(SensitiveUrlMatcher matcher, GatewayProperties properties,
+            SensitiveMfaIamClient iam, SensitiveMfaProofCache cache) {
+        return new SensitiveMfaGlobalFilter(matcher, properties, iam, cache);
     }
 
     /**
