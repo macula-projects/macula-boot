@@ -25,7 +25,9 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code GatewayProperties} 网关配置
@@ -130,5 +132,28 @@ public class GatewayProperties {
     public static final class ProtectUrl {
         private List<String> crypto = new ArrayList<>();
         private List<String> sign = new ArrayList<>();
+
+        /** 按 IAM 场景值配置入口 URL 的 Ant 表达式。 */
+        private Map<String, List<String>> sensitive = Map.of();
+
+        /**
+         * 装载完整的规则快照。场景规则必须有可用的入口路径。
+         *
+         * @param sensitive 符合 IAM 场景格式的 Ant 路径规则
+         * @throws IllegalArgumentException 场景或路径格式无效
+         */
+        public void setSensitive(Map<String, List<String>> sensitive) {
+            Map<String, List<String>> validated = new LinkedHashMap<>();
+            sensitive.forEach((scene, patterns) -> {
+                if (!scene.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}") || patterns == null
+                    || patterns.isEmpty() || patterns.size() > 64
+                    || patterns.stream().anyMatch(pattern -> pattern == null || !pattern.startsWith("/")
+                        || pattern.length() > 256 || pattern.matches("(?s).*[#\\r\\n].*"))) {
+                    throw new IllegalArgumentException("敏感场景或入口路径配置无效");
+                }
+                validated.put(scene, List.copyOf(patterns));
+            });
+            this.sensitive = Map.copyOf(validated);
+        }
     }
 }

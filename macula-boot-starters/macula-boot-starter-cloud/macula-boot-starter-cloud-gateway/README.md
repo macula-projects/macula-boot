@@ -85,6 +85,7 @@ macula:
 | `sign-switch` / `crypto-switch` | `true` / `true` | 签名 / 加解密全局开关；对应过滤器还需 CryptoService Bean |
 | `force-sign` / `force-crypto` | `true` / `false` | 是否强制校验已配置的受保护接口 |
 | `protect-urls.sign` / `protect-urls.crypto` | 空列表 | 需签名 / 加密的路径 |
+| `protect-urls.sensitive` | 空映射 | 由 Starter 拦截并交给 IAM 判定，键为场景值，值为入口 URL Ant 表达式列表 |
 | `trace-id-response-header-enabled` | `true` | 有有效 Span 时输出 `x-traceId` |
 | `gray.enabled` | `false` | 启用网关灰度路由处理 |
 | `apikey.enabled` | `true` | 允许 API Key 接入；关闭后仍保留 GlobalFilter，拒绝携带 API Key 的 Gateway 请求 |
@@ -101,6 +102,27 @@ macula:
 API Key 和 HMAC 使用所属应用的接口授权。普通 Bearer 继续按现有角色、ROOT 和反向角色规则鉴权。
 
 ## 核心功能
+
+### 敏感接口 MFA
+
+引入 Gateway Starter 后，在 IAM 配置同名敏感业务策略，然后填写网关入口路径：
+
+```yaml
+macula:
+  gateway:
+    protect-urls:
+      sensitive:
+        mobile:
+          - /customer/api/mobile/**
+        realname:
+          - /customer/api/realname/**
+```
+
+Starter 自动装配过滤器，默认复用 `spring.security.oauth2.resourceserver.opaquetoken.*` 的网关客户端凭据，向同一个 IAM 服务调用 `POST /oauth2/mfa/gateway/check` 和 `POST /oauth2/mfa/gateway/verify`。平台可提供自己的 `SensitiveMfaIamClient` Bean。空清单时请求直接通过此过滤器。
+
+网关 MFA 拒绝响应使用 `Result`。首次需要补验时返回 HTTP 403，`code` 为 `MFA_REQUIRED`，`data` 包含 `mfa_token`、`expiresIn`、`factors`。前端沿用 IAM 发码接口，重试时携带原 Access Token 及 `X-Macula-Mfa-Token`、`X-Macula-Mfa-Factor`、`X-Macula-Mfa-Code`。Gateway 在转发前移除这三个请求头。跨域部署需将它们加入允许头列表。
+
+Gateway 在共享 Redis 存放已通过证明至 IAM 指定的到期时间。原认证授权通过且缓存命中时直接转发，MFA 过滤器无需调用 IAM，也不计入 IAM 限量。Access Token 的有效性和撤销由原 Gateway 认证链处理。实际经过 IAM 放行的请求才计入窗口，上限超额返回 HTTP 429。
 
 ### Trace ID 响应头
 

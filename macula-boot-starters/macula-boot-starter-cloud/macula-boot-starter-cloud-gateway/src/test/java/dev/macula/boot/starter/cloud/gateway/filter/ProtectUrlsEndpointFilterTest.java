@@ -33,6 +33,7 @@ import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -92,6 +93,7 @@ class ProtectUrlsEndpointFilterTest {
         when(crypto.getSm2PublicKey()).thenReturn("test-public-key");
         var urls = new GatewayProperties.ProtectUrl();
         urls.setCrypto(List.of("/orders"));
+        urls.setSensitive(Map.of("mobile", List.of("/private/mobile/**")));
         when(properties.getProtectUrls()).thenReturn(urls);
         for (boolean configured : new boolean[] {true, false}) {
             for (boolean crossOrigin : new boolean[] {true, false}) {
@@ -103,7 +105,8 @@ class ProtectUrlsEndpointFilterTest {
                 filter(configured).filter(exchange, chain).block();
                 assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
                 assertThat(exchange.getResponse().getBodyAsString().block())
-                    .contains(path.endsWith("key") ? "test-public-key" : "/orders");
+                    .contains(path.endsWith("key") ? "test-public-key" : "/orders")
+                    .doesNotContain("sensitive", "/private/mobile");
                 if (configured && crossOrigin) {
                     assertThat(exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))
                         .containsExactly(ORIGIN);

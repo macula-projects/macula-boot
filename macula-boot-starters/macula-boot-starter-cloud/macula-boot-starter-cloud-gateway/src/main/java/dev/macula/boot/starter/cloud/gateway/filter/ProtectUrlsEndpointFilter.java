@@ -38,6 +38,8 @@ import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
+import java.util.LinkedHashMap;
+
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -81,7 +83,12 @@ public class ProtectUrlsEndpointFilter implements WebFilter, Ordered {
             response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
             String json = "";
             if (path.endsWith(GatewayConstants.PROTECT_URLS_ENDPOINT)) {
-                json = JSONUtil.toJsonStr(Result.success(properties.getProtectUrls()));
+                var urls = properties.getProtectUrls();
+                // 此端点早于认证链，仅公布客户端加密和签名所需配置。
+                var clientUrls = new LinkedHashMap<String, Object>();
+                clientUrls.put("crypto", urls.getCrypto());
+                clientUrls.put("sign", urls.getSign());
+                json = JSONUtil.toJsonStr(Result.success(clientUrls));
             }
             if (path.endsWith(GatewayConstants.PROTECT_KEY_ENDPOINT)) {
                 json = JSONUtil.toJsonStr(Result.success(cryptoService.getSm2PublicKey()));
