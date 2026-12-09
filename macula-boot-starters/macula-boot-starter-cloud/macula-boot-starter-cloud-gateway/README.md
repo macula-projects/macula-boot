@@ -525,3 +525,34 @@ Spring Security 在认证前复用 `spring.cloud.gateway.server.webflux.globalco
 生产环境使用明确的 `allowed-origins`，包含协议及必要端口。Alibaba 示例只列出 HTTP `localhost`/`127.0.0.1:5099` 与 HTTPS `localhost`/`127.0.0.1:5443`；额外的独立前端端口须显式加入。示例保留允许方法和请求头的通配规则以兼容演示，生产应按接口需要收窄，并保留实际 Authorization、Content-Type 及签名请求头。
 
 纯 Bearer Header 认证不要求 `allow-credentials: true`，示例将其关闭。网关沿用显式 Token 认证及 CSRF 禁用；若代理的登录、刷新或业务接口依赖 Cookie/Session，须单独设计 CSRF 防护，不能仅依赖 CORS。Query Token 兼容行为保持不变，应避免在日志中记录凭据。
+
+### SPA BFF
+
+SPA 使用接口加密或签名时，同源入口还需转发 `GET /gateway/protect/key` 和 `GET /gateway/protect/urls`。两者在同源校验后提供现有公钥和保护规则。启用加密的多副本部署应为 `CryptoService` 配置共享 SM2 密钥，或确保获取公钥和提交加密请求到达同一实例。
+
+BFF 会话经过认证后，原有 `macula.gateway.security.ignore-urls` 继续豁免 URL 角色校验。角色授权拒绝采用既有 HTTP 401 及业务错误体。
+
+SPA 单独发布。入口代理在同一 HTTPS 域名提供 SPA 页面，并把 `/bff/` 端点和业务 API 请求转给 Gateway。入口保留公开 Host 和业务原路径。Gateway 使用配置的公开 Origin 构造回调，部署时入口应清理客户端传入的 Forwarded 头，Gateway 不应从任意来源信任这些头。
+
+在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为 BFF 注册支持授权码、PKCE S256 和刷新授权的 confidential client，允许精确回调地址 `https://app.example.com/bff/oauth2/callback`。BFF OAuth 注册使用 `client_secret_basic` 和业务 OAuth scope。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      origin: https://app.example.com
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      oauth:
+        client-id: orders-web
+        client-secret: ${BFF_CLIENT_SECRET}
+        authorization-uri: https://iam.example.com/oauth2/authorize
+        token-uri: https://iam.example.com/oauth2/token
+```
+
+启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户、MFA 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。敏感业务发码辅助端点按实际 IAM 契约接入，示例使用可直接输入测试码的 TOTP。
+
+浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前 BFF 会话。浏览器不调用 IAM Token 端点。
+
+多副本使用同一个网关 Redis、`oauth.client-id` 和公开 Origin。更改客户端或 Origin 后，浏览器需重新登录。生产环境限制 Redis 访问并保护 Redis 持久化数据与客户端秘密。入口访问日志应排除 Cookie、Authorization 和回调查询参数。BFF 默认关闭。停用时先停止从 SPA 入口向 Gateway 转发 BFF 请求，再设置 `macula.gateway.bff.enabled=false`。

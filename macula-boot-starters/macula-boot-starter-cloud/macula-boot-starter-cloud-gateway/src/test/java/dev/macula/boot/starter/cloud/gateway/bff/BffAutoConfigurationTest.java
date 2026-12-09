@@ -1,0 +1,109 @@
+/*
+ * Copyright (c) 2026 Macula
+ * macula.dev, China
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dev.macula.boot.starter.cloud.gateway.bff;
+
+import org.junit.jupiter.api.Test;
+import org.redisson.api.RedissonReactiveClient;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.FilteredClassLoader;
+import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
+import org.springframework.cloud.gateway.config.GlobalCorsProperties;
+import org.springframework.cloud.gateway.handler.FilteringWebHandler;
+import org.springframework.cloud.gateway.handler.RoutePredicateHandlerMapping;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
+import org.springframework.security.oauth2.server.resource.introspection.ReactiveOpaqueTokenIntrospector;
+import org.springframework.security.web.server.authorization.ServerAccessDeniedHandler;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatcher;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
+import dev.macula.boot.starter.cloud.gateway.security.ResourceServerAuthorizationManager;
+import reactor.core.publisher.Flux;
+
+/**
+ * 验证 Gateway 默认关闭 BFF 时无需可选的 OAuth2 Client。
+ *
+ * @author Macula
+ * @since 6.1.0
+ */
+class BffAutoConfigurationTest {
+
+    /** 默认配置可在没有 OAuth2 Client 类库的 WebFlux 应用中加载。 */
+    @Test
+    void bffDisabledByDefaultWithoutOAuthClientClasses() {
+        new ReactiveWebApplicationContextRunner().withConfiguration(AutoConfigurations.of(BffAutoConfiguration.class))
+                .withClassLoader(new FilteredClassLoader("org.springframework.security.oauth2.client"))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(BffRequestBoundaryFilter.class);
+                    assertThat(context).doesNotHaveBean(BffOAuth2LoginHandlers.class);
+                });
+    }
+
+    /** 启用 BFF 时缺少可选 OAuth2 Client 依赖应拒绝启动。 */
+    @Test
+    void enabledBffRequiresOAuthClientClasses() {
+        enabled().withClassLoader(new FilteredClassLoader("org.springframework.security.oauth2.client"))
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasRootCauseMessage("Gateway BFF requires spring-security-oauth2-client"));
+    }
+
+    /** 原生 WebFlux BFF 装配采用应用提供的 Redis 会话存储。 */
+    @Test
+    void enabledBffHonorsRepositoryOverride() {
+        var repository = mock(RedisBffSessionRepository.class);
+        enabled().withBean(RedisBffSessionRepository.class, () -> repository).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).hasSingleBean(BffRequestBoundaryFilter.class);
+            assertThat(context).hasSingleBean(BffOAuth2LoginHandlers.class);
+            assertThat(context).getBean(RedisBffSessionRepository.class).isSameAs(repository);
+        });
+    }
+
+    /** 提供最小依赖和完整的固定入口配置。 */
+    private ReactiveWebApplicationContextRunner enabled() {
+        return new ReactiveWebApplicationContextRunner().withConfiguration(AutoConfigurations.of(BffAutoConfiguration.class))
+                .withUserConfiguration(Security.class)
+                .withBean(GatewayProperties.class, GatewayProperties::new)
+                .withBean(RedissonReactiveClient.class, () -> mock(RedissonReactiveClient.class))
+                .withBean(ReactiveOpaqueTokenIntrospector.class, () -> mock(ReactiveOpaqueTokenIntrospector.class))
+                .withBean(ResourceServerAuthorizationManager.class, () -> mock(ResourceServerAuthorizationManager.class))
+                .withBean("gatewayIgnoredUrlsMatcher", ServerWebExchangeMatcher.class,
+                        () -> exchange -> ServerWebExchangeMatcher.MatchResult.notMatch())
+                .withBean("accessDeniedHandler", ServerAccessDeniedHandler.class,
+                        () -> (exchange, denied) -> exchange.getResponse().setComplete())
+                .withBean(RoutePredicateHandlerMapping.class, () -> new RoutePredicateHandlerMapping(
+                        mock(FilteringWebHandler.class), Flux::empty, new GlobalCorsProperties(), new MockEnvironment()))
+                .withPropertyValues("macula.gateway.bff.enabled=true", "macula.gateway.bff.origin=https://spa.example.test",
+                        "macula.gateway.bff.oauth.client-id=fixture",
+                        "macula.gateway.bff.oauth.client-secret=test-only",
+                        "macula.gateway.bff.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
+                        "macula.gateway.bff.oauth.token-uri=https://iam.example.test/oauth2/token");
+    }
+
+    /**
+     * 提供 BFF 安全链需要的 WebFlux Security 基础装配。
+     * @since 6.1.0
+     */
+    @EnableWebFluxSecurity
+    static class Security {
+    }
+}

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Macula Gateway SPA BFF 示例</title>
+</head>
+<body>
+  <main>
+    <h1>Macula Gateway SPA BFF</h1>
+    <p id="session" role="status">正在检查会话</p>
+    <a id="login" href="/bff/login" hidden>登录</a>
+    <button id="user" type="button" disabled>调用受保护 API</button>
+    <button id="order" type="button" disabled>调用订单路由</button>
+    <button id="logout" type="button" disabled>退出</button>
+    <form id="mfa" hidden>
+      <label for="code">测试验证码（123456）</label>
+      <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
+      <button type="submit">提交 MFA 验证</button>
+    </form>
+    <pre id="result" aria-live="polite"></pre>
+  </main>
+  <script>
+    const login = document.getElementById('login');
+    const user = document.getElementById('user');
+    const order = document.getElementById('order');
+    const logout = document.getElementById('logout');
+    const session = document.getElementById('session');
+    const result = document.getElementById('result');
+    const mfa = document.getElementById('mfa');
+    let csrf;
+    let challenge;
+
+    function showSession(active, message) {
+      session.textContent = message;
+      login.hidden = active;
+      user.disabled = !active;
+      order.disabled = !active;
+      logout.disabled = !active;
+      if (!active) {
+        csrf = undefined;
+        challenge = undefined;
+        mfa.hidden = true;
+      }
+    }
+
+    async function loadSession() {
+      const response = await fetch('/bff/session');
+      if (response.status === 401) {
+        showSession(false, '未登录');
+        return;
+      }
+      if (!response.ok) throw new Error('会话服务暂时不可用');
+      const state = await response.json();
+      csrf = state.csrf;
+      showSession(true, '当前用户 ' + state.user);
+    }
+
+    async function callApi(headers = {}) {
+      const response = await fetch('/consumer/api/v1/consumer/user', { headers });
+      if (response.status === 401) {
+        showSession(false, '会话已失效或当前用户无权访问');
+        return;
+      }
+      const body = await response.json();
+      if (response.status === 403 && body.data?.mfa_token && body.data?.factors?.includes('TOTP')) {
+        challenge = body.data.mfa_token;
+        mfa.hidden = false;
+        document.getElementById('code').focus();
+        result.textContent = '该接口需要 MFA';
+        return;
+      }
+      if (!response.ok) throw new Error('业务 API 返回 ' + response.status);
+      challenge = undefined;
+      mfa.hidden = true;
+      mfa.reset();
+      result.textContent = JSON.stringify(body, null, 2);
+    }
+
+    function showError(error) {
+      result.textContent = error.message;
+    }
+
+    user.addEventListener('click', () => callApi().catch(showError));
+    order.addEventListener('click', async () => {
+      try {
+        const response = await fetch('/consumer/api/v1/consumer/orders/' + encodeURIComponent('订单'));
+        if (!response.ok) throw new Error('订单 API 返回 ' + response.status);
+        result.textContent = JSON.stringify(await response.json(), null, 2);
+      } catch (error) {
+        showError(error);
+      }
+    });
+    mfa.addEventListener('submit', event => {
+      event.preventDefault();
+      const code = new FormData(mfa).get('code');
+      callApi({
+        'X-Macula-Mfa-Token': challenge,
+        'X-Macula-Mfa-Factor': 'TOTP',
+        'X-Macula-Mfa-Code': code
+      }).catch(showError);
+    });
+    logout.addEventListener('click', async () => {
+      try {
+        const response = await fetch('/bff/logout', { method: 'POST', headers: { 'X-BFF-CSRF': csrf } });
+        if (!response.ok && response.status !== 401) throw new Error('退出失败，请重试');
+        showSession(false, '未登录');
+        result.textContent = '';
+      } catch (error) {
+        showError(error);
+      }
+    });
+    loadSession().catch(showError);
+  </script>
+</body>
+</html>
