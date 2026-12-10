@@ -224,10 +224,9 @@ public class CryptoGlobalFilter implements GlobalFilter, Ordered {
                         JSONObject node = JSONUtil.parseObj(result);
                         Object data = node.get(GatewayConstants.CRYPTO_DATA_KEY);
                         if (data != null) {
-                            String text = data.toString();
                             String content = null;
                             try {
-                                content = cryptoService.encrypt(text, sm4Key);
+                                content = CryptoResponseData.encrypt(cryptoService, data, sm4Key);
                             } catch (Exception e) {
                                 throw new IllegalStateException("响应数据加密异常：" + e.getMessage());
                             }

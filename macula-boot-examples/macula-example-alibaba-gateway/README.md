@@ -133,18 +133,23 @@ console.log(userResult.data.userName); // 已还原的对象
 
 此封装通过响应拦截器直接返回后端统一 `Result`，因此调用方读取 `result.data`，无需 `response.json()`，也无需再取一层 Axios `response.data`。HTTP 错误、超时、取消保留 `AxiosError`；业务失败（包括 HTTP 200）统一 reject，可由现有业务 `try/catch` 处理。
 
+示例前端需要 Gateway 支持加密清单。先以默认兼容模式更新 Gateway，再更新前端。调用方迁移完成后开启 `macula.gateway.protect-urls.force-crypto=true`，旧客户端兼容性回退时可先关掉开关。跨域时需在 Gateway 的 CORS 策略中允许 `sm4-key` 和 `sym-alg`。
+
 拦截流程：
 
-1. 首次同源业务请求合并加载公钥和保护清单；独立的 Axios 元数据实例避免递归拦截。可调用 `await request.loadCryptoMetadata(true)` 刷新配置。
-2. 按原始完整路径匹配 `protectUrls.crypto`。未匹配 crypto/sign、跨源及元数据请求保持普通 Axios 行为，不附加 Token 或加密材料；加载失败拒绝请求，不退回明文。
-3. 请求拦截器在 Axios 默认序列化前处理普通 `params/data`，每次生成独立 SM4 密钥。密钥保存在以 Axios config 为键的 WeakMap 中，不挂在可序列化 config、请求参数或调试输出里。显式 Authorization 优先，否则读取 `getToken()`。
+1. 首次同源业务请求合并初始化。独立的 Axios 元数据实例先读取当前标签页缓存的 SM2 公钥，缓存无效时向 Gateway 获取，再用 `sm4-key` 和 `sym-alg: SM4` 请求清单，解密并缓存规则。可调用 `await request.loadCryptoMetadata(true)` 刷新。清单加密异常时自动重新取公钥并重试一次。业务响应解密异常时刷新公钥和清单，但不会重发业务请求。
+2. 按原始完整路径本地匹配 `protectUrls.crypto` 和 `protectUrls.sign`。未匹配的业务路径和跨源请求保持普通 Axios 行为。清单加载或解密失败时，阻止依赖清单的业务请求。
+3. 请求拦截器在 Axios 默认序列化前处理普通 `params/data`。同源标签页通过 `sessionStorage` 缓存 SM2 公钥、SM4 密钥、封装值和到期时间，刷新页面仍可沿用。首次生成起 5 分钟到期或发现 Gateway 公钥变化后换新。已发出的请求通过 WeakMap 保留原密钥解密响应。诊断面板隐藏 `sm4-key`。显式 Authorization 优先，否则读取 `getToken()`。
 4. GET/DELETE 将普通 Query 转成 `data` 密文；POST/PUT/PATCH 将 JSON 包装为 `{data:密文}`；命中签名清单时先固定最终 JSON 文本并签名，再直接发送该文本，避免后续 transformRequest 改变 Body。使用 Axios 官方 fetch adapter，并明确禁止加密请求重定向；不会自动重试。
 5. 响应拦截器解密成功响应的 `data`，对象／数组 JSON 还原为对象／数组，其余保留字符串。现有协议没有原始类型标记，恰好为对象／数组 JSON 的业务字符串也会被解析。
-6. 请求成功或失败后释放该请求的密钥上下文，并发请求互不串线。可用 Axios 的 `signal` 取消业务请求；共享元数据加载不随单个请求取消。
+6. 请求成功或失败后释放该请求的密钥上下文，并发请求互不串线。异步准备期间如果保护配置刷新，尚未发送的请求会结束，可由调用方重新发起。可用 Axios 的 `signal` 取消业务请求；共享元数据加载不随单个请求取消。
 
 保护接口仅支持 JSON 响应；FormData、文件上传／下载、流、GET Body 和混合 POST Query 明确拒绝。清单支持 Ant 的 `*`、`**`、`?` 和简单 `{变量}`，不支持带正则的 `{变量:正则}`。业务不要预包装 `data` 或主动添加加密头；Query 凭据请改为 Authorization。
 
 演示面板通过可选 `onTrace` 回调展示过程，业务默认无需配置。回调不暴露 SM4 明文密钥，Authorization 脱敏；诊断回调失败不影响业务。生产业务不要开启明文面板。业务字段校验和结果核对仍在 `demo.js`。
+
+
+Demo 沿用 SM4/ECB。会话内复用密钥时，相同明文块会产生相同密文块。密钥在当前标签页的 `sessionStorage` 中短时保留，同源脚本可读取，存储不可用时仅在当前页面内复用。每次签名继续生成独立 nonce。
 
 ### GET：明文路径变量 + 加密 Query
 

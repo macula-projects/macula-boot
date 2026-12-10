@@ -17,7 +17,10 @@
 
 package dev.macula.boot.starter.cloud.gateway.filter;
 
+import cn.hutool.json.JSONUtil;
+import dev.macula.boot.result.ApiResultCode;
 import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
+import dev.macula.boot.starter.cloud.gateway.constants.GatewayConstants;
 import dev.macula.boot.starter.cloud.gateway.crypto.CryptoService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,10 +33,15 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 import org.springframework.web.server.WebFilterChain;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
@@ -45,6 +53,9 @@ import static org.mockito.Mockito.*;
  * @since 6.1.0
  */
 class ProtectUrlsEndpointFilterTest {
+    private static final String SM4_KEY = "0123456789abcdef0123456789abcdef";
+    private static final String WRAPPED_KEY = "wrapped";
+    private static final String URLS_PATH = GatewayConstants.PROTECT_URLS_ENDPOINT;
     private static final String ORIGIN = "https://frontend.example";
     private final CryptoService crypto = mock(CryptoService.class);
     private final GatewayProperties properties = mock(GatewayProperties.class);
@@ -55,10 +66,12 @@ class ProtectUrlsEndpointFilterTest {
     @ValueSource(strings = {"/gateway/protect/key", "/gateway/protect/urls"})
     void rejectsOriginBeforeReadingConfiguration(String path) {
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("https://gateway.example" + path)
-            .header(HttpHeaders.ORIGIN, "https://untrusted.example"));
+            .header(HttpHeaders.ORIGIN, "https://untrusted.example")
+            .header(GatewayConstants.SM4_KEY, WRAPPED_KEY).header(GatewayConstants.SYM_ALG, "SM4"));
         filter(true).filter(exchange, chain).block();
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(exchange.getResponse().getBodyAsString().block()).isEmpty();
+        assertCachePolicy(exchange, path);
         verifyNoInteractions(crypto, properties, chain);
     }
 
@@ -70,7 +83,8 @@ class ProtectUrlsEndpointFilterTest {
             for (String method : List.of("GET", "DELETE")) {
                 var exchange = MockServerWebExchange.from(MockServerHttpRequest.options("https://gateway.example" + path)
                     .header(HttpHeaders.ORIGIN, ORIGIN)
-                    .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, method));
+                    .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, method)
+                    .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "sm4-key, sym-alg"));
                 filter(configured).filter(exchange, chain).block();
                 if (configured && method.equals("DELETE")) {
                     assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
@@ -81,6 +95,7 @@ class ProtectUrlsEndpointFilterTest {
                     assertThat(exchange.getResponse().getHeaders().getAccessControlAllowOrigin()).isEqualTo(ORIGIN);
                 }
                 assertThat(exchange.getResponse().getBodyAsString().block()).isEmpty();
+                assertCachePolicy(exchange, path);
             }
         }
         verifyNoInteractions(crypto, properties, chain);
@@ -104,6 +119,7 @@ class ProtectUrlsEndpointFilterTest {
                 var exchange = MockServerWebExchange.from(request);
                 filter(configured).filter(exchange, chain).block();
                 assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
+                assertCachePolicy(exchange, path);
                 assertThat(exchange.getResponse().getBodyAsString().block())
                     .contains(path.endsWith("key") ? "test-public-key" : "/orders")
                     .doesNotContain("sensitive", "/private/mobile");
@@ -114,6 +130,142 @@ class ProtectUrlsEndpointFilterTest {
             }
         }
         verifyNoInteractions(chain);
+    }
+
+    /** 有效加密请求在兼容模式和强制模式下都只写密文数据。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void encryptsOnlyTheClientProjection(boolean force) {
+        configureUrls(force);
+        when(crypto.decryptSm4Key(WRAPPED_KEY)).thenReturn(SM4_KEY);
+        when(crypto.encrypt("{\"crypto\":[\"/orders\"],\"sign\":[\"/signed\"]}", SM4_KEY)).thenReturn("ciphertext");
+        var exchange = MockServerWebExchange.from(encryptedRequest());
+
+        filter(true).filter(exchange, chain).block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
+        var body = exchange.getResponse().getBodyAsString().block();
+        assertThat(JSONUtil.parseObj(body).getStr("data")).isEqualTo("ciphertext");
+        assertThat(body).doesNotContain("/orders", "/signed", "sensitive", "/private/mobile");
+        assertCachePolicy(exchange, URLS_PATH);
+        verifyNoInteractions(chain);
+    }
+
+    /** 清单解封使用独立线程，排队饱和时立即返回错误，兼容明文仍可读取。 */
+    @Test
+    void isolatesCryptoAndRejectsRequestsWhenItsQueueIsFull() throws Exception {
+        configureUrls(false);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread requestThread = Thread.currentThread();
+        when(crypto.decryptSm4Key(WRAPPED_KEY)).thenAnswer(invocation -> {
+            assertThat(Thread.currentThread()).isNotSameAs(requestThread);
+            entered.countDown();
+            release.await(5, TimeUnit.SECONDS);
+            return SM4_KEY;
+        });
+        when(crypto.encrypt(anyString(), eq(SM4_KEY))).thenReturn("ciphertext");
+        List<Disposable> scheduled = new ArrayList<>();
+        try (var filter = filter(false)) {
+            try {
+                scheduled.add(filter.filter(MockServerWebExchange.from(encryptedRequest()), chain).subscribe());
+                assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+                for (int index = 0; index < 32; index++) {
+                    scheduled.add(filter.filter(MockServerWebExchange.from(encryptedRequest()), chain).subscribe());
+                }
+
+                var rejected = MockServerWebExchange.from(encryptedRequest());
+                filter.filter(rejected, chain).block(Duration.ofSeconds(2));
+                assertThat(JSONUtil.parseObj(rejected.getResponse().getBodyAsString().block()).getStr("code"))
+                    .isEqualTo(ApiResultCode.API_CRYPTO_ERROR.getCode());
+                assertCachePolicy(rejected, URLS_PATH);
+
+                var legacy = MockServerWebExchange.from(MockServerHttpRequest.get(URLS_PATH));
+                filter.filter(legacy, chain).block(Duration.ofSeconds(2));
+                assertThat(legacy.getResponse().getBodyAsString().block()).contains("/orders");
+            } finally {
+                scheduled.forEach(Disposable::dispose);
+                release.countDown();
+            }
+        }
+    }
+
+    /** 强制模式覆盖原有后缀匹配路径和方法，缺少头部均无清单。 */
+    @Test
+    void forceCryptoRejectsMissingHeadersOnEveryMatchedPath() {
+        configureUrls(true);
+        for (var request : List.of(MockServerHttpRequest.get(URLS_PATH),
+            MockServerHttpRequest.get("/prefix" + URLS_PATH), MockServerHttpRequest.post(URLS_PATH))) {
+            assertRejected(request, ApiResultCode.API_CRYPTO_KEY_NOT_EXIST);
+        }
+        verifyNoInteractions(crypto);
+    }
+
+    /** 兼容模式只接受完全省略加密头的旧客户端。 */
+    @Test
+    void malformedHeadersNeverFallBackToPlaintext() {
+        configureUrls(false);
+        for (var request : List.of(
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SM4_KEY, WRAPPED_KEY),
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SYM_ALG, "SM4"),
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SM4_KEY, "").header(GatewayConstants.SYM_ALG, "SM4"),
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SM4_KEY, WRAPPED_KEY, WRAPPED_KEY)
+                .header(GatewayConstants.SYM_ALG, "SM4"),
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SM4_KEY, WRAPPED_KEY)
+                .header(GatewayConstants.SYM_ALG, "SM4, SM4"),
+            MockServerHttpRequest.get(URLS_PATH).header(GatewayConstants.SM4_KEY, WRAPPED_KEY)
+                .header(GatewayConstants.SYM_ALG, "unknown"))) {
+            assertRejected(request, ApiResultCode.API_CRYPTO_ERROR);
+        }
+        verifyNoInteractions(crypto);
+    }
+
+    /** 密钥或加密服务失败时，错误正文不含异常细节、明文清单或密钥。 */
+    @Test
+    void cryptoFailuresDoNotRevealDetailsOrFallBack() {
+        configureUrls(false);
+        when(crypto.decryptSm4Key(WRAPPED_KEY))
+            .thenThrow(new IllegalArgumentException("private-detail")).thenReturn("invalid", SM4_KEY, SM4_KEY);
+        when(crypto.encrypt(anyString(), eq(SM4_KEY)))
+            .thenThrow(new IllegalStateException("private-detail")).thenReturn(null);
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertRejected(encryptedRequest(), ApiResultCode.API_CRYPTO_ERROR);
+        }
+    }
+
+    /** 配置客户端规则及只供网关内部使用的敏感场景。 */
+    private void configureUrls(boolean force) {
+        var urls = new GatewayProperties.ProtectUrl();
+        urls.setForceCrypto(force);
+        urls.setCrypto(List.of("/orders"));
+        urls.setSign(List.of("/signed"));
+        urls.setSensitive(Map.of("mobile", List.of("/private/mobile/**")));
+        when(properties.getProtectUrls()).thenReturn(urls);
+    }
+
+    /** 构造使用业务协议头的清单请求。 */
+    private MockServerHttpRequest.BaseBuilder<?> encryptedRequest() {
+        return MockServerHttpRequest.get(URLS_PATH)
+            .header(GatewayConstants.SM4_KEY, WRAPPED_KEY).header(GatewayConstants.SYM_ALG, "SM4");
+    }
+
+    /** 断言失败由当前端点终止，响应不缓存也不包含敏感信息。 */
+    private void assertRejected(MockServerHttpRequest.BaseBuilder<?> request, ApiResultCode code) {
+        var exchange = MockServerWebExchange.from(request);
+        filter(true).filter(exchange, chain).block();
+        var response = exchange.getResponse();
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var body = response.getBodyAsString().block();
+        assertThat(JSONUtil.parseObj(body).getStr("code")).isEqualTo(code.getCode());
+        assertThat(body).doesNotContain("/orders", "/signed", "private-detail", WRAPPED_KEY, SM4_KEY);
+        assertCachePolicy(exchange, URLS_PATH);
+        verifyNoInteractions(chain);
+    }
+
+    /** 清单响应禁止缓存，公钥沿用原缓存头。 */
+    private void assertCachePolicy(MockServerWebExchange exchange, String path) {
+        assertThat(exchange.getResponse().getHeaders().getCacheControl())
+            .isEqualTo(path.endsWith(URLS_PATH) ? "no-store" : null);
     }
 
     /** 非保护配置路径继续执行后续过滤器。 */
@@ -131,6 +283,7 @@ class ProtectUrlsEndpointFilterTest {
         var cors = new CorsConfiguration();
         cors.setAllowedOrigins(List.of(ORIGIN));
         cors.setAllowedMethods(List.of(HttpMethod.GET.name()));
+        cors.setAllowedHeaders(List.of(GatewayConstants.SM4_KEY, GatewayConstants.SYM_ALG));
         var source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", cors);
         return new ProtectUrlsEndpointFilter(crypto, properties, configured ? source : null);

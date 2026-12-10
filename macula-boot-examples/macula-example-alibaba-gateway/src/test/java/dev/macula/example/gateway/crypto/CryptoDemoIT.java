@@ -18,10 +18,14 @@
 
 package dev.macula.example.gateway.crypto;
 
+import cn.hutool.core.util.HexUtil;
+import cn.hutool.crypto.SmUtil;
+import cn.hutool.crypto.asymmetric.KeyType;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import dev.macula.boot.result.Result;
 import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
+import dev.macula.boot.starter.cloud.gateway.constants.GatewayConstants;
 import dev.macula.boot.starter.cloud.gateway.filter.BodyGlobalFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.CryptoGlobalFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.SignCheckGlobalFilter;
@@ -188,13 +192,40 @@ class CryptoDemoIT {
         }
     }
 
-    /** 使用现有内置端点读取公钥和完整原始保护路径。 */
+    /** 同一内置端点支持旧客户端明文和实际 SM2/SM4 加密清单。 */
     @Test
     void exposesExistingKeyAndProtectedUrls() throws Exception {
-        assertThat(get("/gateway/protect/key").getStr("data")).isEqualTo(CRYPTO.getSm2PublicKey());
-        JSONObject urls = get("/gateway/protect/urls").getJSONObject("data");
+        String publicKey = get(GatewayConstants.PROTECT_KEY_ENDPOINT).getStr("data");
+        assertThat(publicKey).isEqualTo(CRYPTO.getSm2PublicKey());
+        JSONObject urls = get(GatewayConstants.PROTECT_URLS_ENDPOINT).getJSONObject("data");
         assertThat(urls.getJSONArray("crypto").toList(String.class))
             .containsExactly(API + "/echo/*", API + "/user");
+
+        String sm4Key = "0123456789abcdef0123456789abcdef";
+        String wrapped = SmUtil.sm2(null, HexUtil.decodeHex(publicKey)).encryptHex(sm4Key, KeyType.PublicKey);
+        HttpResponse<String> response = CLIENT.send(HttpRequest.newBuilder(uri(GatewayConstants.PROTECT_URLS_ENDPOINT))
+            .timeout(TIMEOUT).header(GatewayConstants.SM4_KEY, wrapped).header(GatewayConstants.SYM_ALG, "SM4")
+            .GET().build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
+        assertThat(response.body()).doesNotContain(API);
+        String ciphertext = JSONUtil.parseObj(response.body()).getStr("data");
+        JSONObject decrypted = JSONUtil.parseObj(CRYPTO.decrypt(ciphertext, sm4Key));
+        assertThat(decrypted.keySet()).containsExactlyInAnyOrder("crypto", "sign");
+        assertThat(decrypted.getJSONArray("crypto").toList(String.class))
+            .isEqualTo(urls.getJSONArray("crypto").toList(String.class));
+        assertThat(decrypted.getJSONArray("sign").toList(String.class))
+            .isEqualTo(urls.getJSONArray("sign").toList(String.class));
+    }
+
+    /** 重建 Demo 页面请求实例后，实际 HTTP 调用复用标签页的封装值并解密响应。 */
+    @Test
+    void reusesSessionKeyAcrossRealHttpRequests() throws Exception {
+        JSONObject browser = node(Map.of("op", "session", "baseUrl", uri("/").toString()));
+        assertThat(browser.getBool("sameWrappedKey")).isTrue();
+        assertThat(browser.getInt("publicKeyRequests")).isEqualTo(1);
+        assertThat(browser.getJSONArray("decoded").toList(String.class))
+            .containsExactly("Hello one,demo", "Hello two,demo");
     }
 
     /** 业务侧 GET 只传普通 Query，实际 Axios 拦截器跨 HTTP 自动加解密。 */
@@ -331,11 +362,36 @@ class CryptoDemoIT {
                         : await request.post(url + '/user', x.input);
                     out = {result, trace};
                 }
+                if (x.op === 'session') {
+                    const axios = require('./src/main/resources/static/crypto-demo/vendor/axios.min.js');
+                    const storage = new Map();
+                    globalThis.location = new URL(x.baseUrl);
+                    Object.defineProperty(globalThis, 'sessionStorage', {value: {
+                        getItem: name => storage.get(name),
+                        setItem: (name, value) => storage.set(name, value)
+                    }});
+                    const wrapped = [];
+                    let publicKeyRequests = 0;
+                    const adapter = axios.getAdapter('fetch');
+                    const create = () => createRequest({baseURL: x.baseUrl, adapter: config => {
+                        const path = new URL(config.url).pathname;
+                        if (path === '/gateway/protect/key') publicKeyRequests++;
+                        if (path.startsWith('/consumer/')) wrapped.push(config.headers.get('sm4-key'));
+                        return adapter(config);
+                    }});
+                    const decoded = [];
+                    for (const str of ['one', 'two']) {
+                        const result = await create().get('/consumer/api/v1/consumer/echo/demo', {params: {str}});
+                        decoded.push(result.data);
+                    }
+                    out = {sameWrappedKey: wrapped.length === 2 && !!wrapped[0] && wrapped[0] === wrapped[1],
+                        publicKeyRequests, decoded};
+                }
                 if (x.op === 'wire') {
                     const request = createRequest({baseURL: x.baseUrl, adapter: async config => {
                         const u = new URL(config.url);
                         if (u.pathname.startsWith('/gateway/')) {
-                            const response = await fetch(u);
+                            const response = await fetch(u, {headers: config.headers.toJSON()});
                             return {config, status: response.status, headers: {}, data: await response.text()};
                         }
                         out = {url: config.url, method: config.method.toUpperCase(), body: config.data, headers: config.headers.toJSON()};

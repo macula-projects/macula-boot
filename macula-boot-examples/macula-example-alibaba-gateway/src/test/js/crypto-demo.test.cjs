@@ -12,9 +12,13 @@ const paths = [API + '/echo/*', API + '/user'];
 const success = (data) => JSON.stringify({ success: true, code: '00000', data });
 
 /** 使用真实 Axios 拦截器和序列化，仅将网络 adapter 替换为测试桩。 */
-function harness({ patterns = paths, signs = [], respond, token = 'demo-token', onTrace } = {}) {
+function harness({ patterns = paths, signs = [], respond, token = 'demo-token', onTrace, respondMetadata } = {}) {
     const wires = [],
-        traces = [];
+        traces = [],
+        metadataPaths = [],
+        metadataKeys = [],
+        metadataWrapped = [];
+    let currentPair = pair;
     let metadataCalls = 0,
         tokenCalls = 0;
     const adapter = async (config) => {
@@ -23,10 +27,27 @@ function harness({ patterns = paths, signs = [], respond, token = 'demo-token', 
             status = 200;
         if (url.pathname === '/gateway/protect/key') {
             metadataCalls++;
-            data = success(pair.publicKey);
+            metadataPaths.push(url.pathname);
+            data = success(currentPair.publicKey);
         } else if (url.pathname === '/gateway/protect/urls') {
             metadataCalls++;
-            data = success({ crypto: patterns, sign: signs });
+            metadataPaths.push(url.pathname);
+            const list = { crypto: patterns, sign: signs };
+            if (config.headers.has('sm4-key')) {
+                assert.equal(config.headers.get('sym-alg'), 'SM4');
+                assert.equal(config.headers.has('Authorization'), false);
+                const key = sm2.doDecrypt(config.headers.get('sm4-key').slice(2), currentPair.privateKey, 1);
+                if (!key) {
+                    data = { success: false, code: 'B0401' };
+                } else {
+                    assert.match(key, /^[0-9a-f]{32}$/);
+                    metadataKeys.push(key);
+                    metadataWrapped.push(config.headers.get('sm4-key'));
+                    data = respondMetadata ? respondMetadata(list, key) : success(crypto.encrypt(JSON.stringify(list), key));
+                }
+            } else {
+                data = success(list);
+            }
         } else {
             const wire = {
                 url,
@@ -45,7 +66,7 @@ function harness({ patterns = paths, signs = [], respond, token = 'demo-token', 
             else {
                 wire.key = sm2.doDecrypt(
                     config.headers.get('sm4-key').slice(2),
-                    pair.privateKey,
+                    currentPair.privateKey,
                     1
                 );
                 if (wire.method === 'GET' || wire.method === 'DELETE')
@@ -56,7 +77,7 @@ function harness({ patterns = paths, signs = [], respond, token = 'demo-token', 
                     wire.plain = wire.body
                         ? crypto.decrypt(JSON.parse(wire.body).data, wire.key)
                         : null;
-                if (respond) ({ data, status = 200 } = respond(wire));
+                if (respond) ({ data, status = 200 } = await respond(wire));
                 else {
                     const plain =
                         wire.method === 'GET'
@@ -91,7 +112,7 @@ function harness({ patterns = paths, signs = [], respond, token = 'demo-token', 
         adapter,
         getToken: () => {
             tokenCalls++;
-            return token;
+            return typeof token === 'function' ? token() : token;
         },
         onTrace: (event) => {
             traces.push(event);
@@ -103,6 +124,10 @@ function harness({ patterns = paths, signs = [], respond, token = 'demo-token', 
         adapter,
         wires,
         traces,
+        metadataPaths,
+        metadataKeys,
+        metadataWrapped,
+        rotatePublicKey: () => { currentPair = sm2.generateKeyPairHex(); },
         get metadataCalls() {
             return metadataCalls;
         },
@@ -194,7 +219,7 @@ test('清单支持 Ant 通配符与简单路径变量，保持路径边界', () 
         assert.equal(crypto.matches(pattern, path), false, pattern + ' ' + path);
 });
 
-test('并发元数据加载合并，各请求密钥独立且响应不串线', async () => {
+test('并发加载合并，清单和业务请求复用封装值且响应不串线', async () => {
     const h = harness();
     assert.deepEqual(
         (
@@ -205,13 +230,164 @@ test('并发元数据加载合并，各请求密钥独立且响应不串线', as
         ['Hello one,demo', 'Hello two,demo']
     );
     assert.equal(h.metadataCalls, 2);
-    assert.notEqual(h.wires[0].key, h.wires[1].key);
+    assert.deepEqual(h.metadataPaths, ['/gateway/protect/key', '/gateway/protect/urls']);
+    assert.equal(h.metadataKeys.length, 1);
+    assert.equal(h.metadataKeys[0], h.wires[0].key);
+    assert.equal(h.wires[0].key, h.wires[1].key);
+    for (const wire of h.wires) assert.equal(wire.headers.get('sm4-key'), h.metadataWrapped[0]);
+    assert.ok(!JSON.stringify(h.traces).includes(h.metadataWrapped[0]));
     await h.request.loadCryptoMetadata(true);
     assert.equal(h.metadataCalls, 4);
+    assert.equal(h.metadataWrapped[0], h.metadataWrapped[1]);
     assert.equal(
         Object.keys(h.wires[0].config).some((key) => key.toLowerCase().includes('sm4key')),
         false
     );
+});
+
+test('固定有效期轮换，旧请求仍能解密，新实例使用新密钥', async (t) => {
+    const start = Date.now();
+    let now = start;
+    t.mock.method(Date, 'now', () => now);
+    let release;
+    let started;
+    const waiting = new Promise((resolve) => { release = resolve; });
+    const oldSent = new Promise((resolve) => { started = resolve; });
+    const h = harness({ respond: async ({ plain, key }) => {
+        if (plain === 'str=old') {
+            started();
+            await waiting;
+        }
+        return { data: success(crypto.encrypt(plain, key)) };
+    } });
+    const send = (value) => h.request.get(API + '/echo/demo', { params: { str: value } });
+    const old = send('old');
+    await oldSent;
+    const original = h.wires[0].headers.get('sm4-key');
+    now = start + 5 * 60 * 1000 - 1;
+    await h.request.loadCryptoMetadata(true);
+    await send('before-expiry');
+    assert.equal(h.wires.at(-1).headers.get('sm4-key'), original);
+    now++;
+    assert.equal((await send('new')).data, 'str=new');
+    assert.notEqual(h.wires.at(-1).headers.get('sm4-key'), original);
+    release();
+    assert.equal((await old).data, 'str=old');
+    const other = harness();
+    await other.request.loadCryptoMetadata();
+    assert.notEqual(other.metadataWrapped[0], original);
+    assert.notEqual(other.metadataWrapped[0], h.wires.at(-1).headers.get('sm4-key'));
+});
+
+test('同一标签页刷新后复用公钥、SM4 密钥及封装值，过期时间不续期', async (t) => {
+    const start = Date.now();
+    let now = start;
+    t.mock.method(Date, 'now', () => now);
+    const storage = new Map();
+    const locationDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+    Object.defineProperty(globalThis, 'location', {
+        configurable: true, value: { origin: 'http://localhost', href: 'http://localhost/' }
+    });
+    Object.defineProperty(globalThis, 'sessionStorage', {
+        configurable: true,
+        value: {
+            getItem: (key) => storage.get(key),
+            setItem: (key, value) => storage.set(key, value),
+            removeItem: (key) => storage.delete(key)
+        }
+    });
+    t.after(() => {
+        for (const [name, descriptor] of [
+            ['location', locationDescriptor], ['sessionStorage', storageDescriptor]
+        ]) {
+            if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+            else delete globalThis[name];
+        }
+    });
+
+    const h = harness();
+    await h.request.loadCryptoMetadata();
+    const original = JSON.parse([...storage.values()][0]);
+    const reload = () => createRequest({ baseURL: 'http://localhost', adapter: h.adapter });
+    const send = (request) => request.get(API + '/echo/demo', { params: { str: 'reload' } });
+
+    now = start + 5 * 60 * 1000 - 1;
+    assert.equal((await send(reload())).data, 'Hello reload,demo');
+    assert.deepEqual(h.metadataPaths, [
+        '/gateway/protect/key', '/gateway/protect/urls', '/gateway/protect/urls'
+    ]);
+    assert.equal(h.wires[0].key, original.key);
+    assert.equal(h.wires[0].headers.get('sm4-key'), original.wrappedKey);
+    assert.equal(JSON.parse([...storage.values()][0]).expiresAt, original.expiresAt);
+
+    now++;
+    await send(reload());
+    assert.deepEqual(h.metadataPaths.slice(-2), ['/gateway/protect/key', '/gateway/protect/urls']);
+    assert.notEqual(h.wires[1].headers.get('sm4-key'), original.wrappedKey);
+
+    h.rotatePublicKey();
+    await send(reload());
+    assert.deepEqual(h.metadataPaths.slice(-3), [
+        '/gateway/protect/urls', '/gateway/protect/key', '/gateway/protect/urls'
+    ]);
+    const rotated = JSON.parse([...storage.values()][0]);
+    assert.notEqual(rotated.publicKey, original.publicKey);
+    assert.equal(h.wires[2].headers.get('sm4-key'), rotated.wrappedKey);
+});
+
+test('异步取 Token 时公钥切换，旧元数据请求不发送', async () => {
+    let release;
+    let started;
+    const waiting = new Promise((resolve) => { release = resolve; });
+    const obtaining = new Promise((resolve) => { started = resolve; });
+    const h = harness({ token: () => { started(); return waiting; } });
+    const old = h.request.get(API + '/echo/demo', { params: { str: 'old' } });
+    const rejected = assert.rejects(old, /保护配置已刷新/);
+    await obtaining;
+    h.rotatePublicKey();
+    await h.request.loadCryptoMetadata(true);
+    release('');
+    await rejected;
+    assert.equal(h.wires.length, 0);
+    await h.request.get(API + '/echo/demo', { params: { str: 'new' } });
+    assert.notEqual(h.metadataWrapped[0], h.metadataWrapped[1]);
+    assert.equal(h.wires[0].headers.get('sm4-key'), h.metadataWrapped[1]);
+});
+
+test('清单遇到解封失败重取公钥，业务解密失败只刷新元数据', async () => {
+    let first = true;
+    const h = harness({
+        respondMetadata: (list, key) => {
+            if (first) {
+                first = false;
+                h.rotatePublicKey();
+                return { success: false, code: 'B0401' };
+            }
+            return success(crypto.encrypt(JSON.stringify(list), key));
+        },
+        respond: () => ({ data: success('坏密文') })
+    });
+    await h.request.loadCryptoMetadata();
+    assert.equal(h.metadataCalls, 4);
+    assert.notEqual(h.metadataWrapped[0], h.metadataWrapped[1]);
+    await assert.rejects(h.request.get(API + '/echo/demo', { params: { str: 'x' } }));
+    await h.request.loadCryptoMetadata();
+    assert.equal(h.metadataCalls, 6);
+    assert.equal(h.wires.length, 1);
+});
+
+test('公钥未变时，清单加密恢复仍重新生成失败的会话密钥', async () => {
+    let attempts = 0;
+    const h = harness({ respondMetadata: (list, key) => {
+        if (++attempts === 1) return { success: false, code: 'B0401' };
+        return success(crypto.encrypt(JSON.stringify(list), key));
+    } });
+    const settings = await h.request.loadCryptoMetadata();
+    assert.equal(settings.publicKey, pair.publicKey);
+    assert.equal(attempts, 2);
+    assert.notEqual(h.metadataKeys[0], h.metadataKeys[1]);
+    assert.notEqual(h.metadataWrapped[0], h.metadataWrapped[1]);
 });
 
 test('显式 Authorization 优先，signal 取消不发业务请求，调试回调不干扰业务', async () => {
@@ -290,6 +466,22 @@ test('HTTP 与业务错误统一 reject，不对未加密错误解密或重试',
     await assert.rejects(plain.request.get(API + '/echo/demo', { params: { str: 'x' } }), /Base64/);
 });
 
+test('请求加密清单后拒绝明文、坏密文和业务错误', async () => {
+    const responses = [
+        (list) => success(list),
+        () => success('坏密文'),
+        () => ({ code: 'CRYPTO_ERROR', message: '加密错误' })
+    ];
+    for (const respondMetadata of responses) {
+        const h = harness({ respondMetadata });
+        await assert.rejects(h.request.get(API + '/echo/demo', { params: { str: 'x' } }));
+        const attempts = respondMetadata === responses[2] ? 1 : 2;
+        assert.equal(h.metadataPaths.length, attempts * 2);
+        assert.equal(h.metadataKeys.length, attempts);
+        assert.equal(h.wires.length, 0);
+    }
+});
+
 test('元数据失败后可重新加载，不能降级明文；拒绝不支持的清单模式', async () => {
     let broken = true,
         calls = 0;
@@ -312,7 +504,7 @@ test('元数据失败后可重新加载，不能降级明文；拒绝不支持�
         (await request.get(API + '/echo/demo', { params: { str: 'x' } })).data,
         'Hello x,demo'
     );
-    assert.equal(calls, 5);
+    assert.equal(calls, 4);
     const bad = harness({ patterns: ['/a/{id:[0-9]+}'] });
     await assert.rejects(bad.request.loadCryptoMetadata(), /保护清单/);
 });

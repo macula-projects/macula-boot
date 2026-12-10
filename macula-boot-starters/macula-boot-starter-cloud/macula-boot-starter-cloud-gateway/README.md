@@ -84,6 +84,7 @@ macula:
 | --- | --- | --- |
 | `sign-switch` / `crypto-switch` | `true` / `true` | 签名 / 加解密全局开关；对应过滤器还需 CryptoService Bean |
 | `force-sign` / `force-crypto` | `true` / `false` | 是否强制校验已配置的受保护接口 |
+| `protect-urls.force-crypto` | `false` | 是否强制 `GET /gateway/protect/urls` 返回加密清单 |
 | `protect-urls.sign` / `protect-urls.crypto` | 空列表 | 需签名 / 加密的路径 |
 | `protect-urls.sensitive` | 空映射 | 由 Starter 拦截并交给 IAM 判定，键为场景值，值为入口 URL Ant 表达式列表 |
 | `trace-id-response-header-enabled` | `true` | 有有效 Span 时输出 `x-traceId` |
@@ -324,13 +325,30 @@ public class CryptoLocaleServiceImpl implements CryptoService, InitializingBean 
 }
 ```
 
+#### 保护清单迁移
+
+```yaml
+macula:
+  gateway:
+    protect-urls:
+      force-crypto: true
+```
+
+| 清单请求 | 默认兼容模式 | 强制模式 |
+| --- | --- | --- |
+| 两个加密头都未提供 | `Result.data` 是明文对象 | `API_CRYPTO_KEY_NOT_EXIST` |
+| 两个加密头有效 | `Result.data` 是 SM4 密文字符串 | `Result.data` 是 SM4 密文字符串 |
+| 请求加密参数无效或处理失败 | `API_CRYPTO_ERROR` | `API_CRYPTO_ERROR` |
+
+清单响应设置 `Cache-Control: no-store`。加密清单使用独立有界队列，队列满时返回 `API_CRYPTO_ERROR`。跨域部署需在现有 Gateway CORS 策略中允许 `sm4-key` 和 `sym-alg`，同源 SPA/BFF 继续使用现有入口校验。先部署兼容模式的 Gateway，再迁移前端，之后逐环境开启强制模式。需要临时恢复旧前端时，先关闭该开关。清单开关独立于业务接口的 `macula.gateway.force-crypto`。
+
 #### 前端流程
 
 - 密钥协商
-    - 前端获取需要加密或者签名的接口：/gateway/protect/urls，返回{ crypto: [], sign: [] }，如果与当前请求匹配，则执行下述流程
-    - 前端获取公钥：/gateway/protect/key
-    - 前端根据URL规则判断是否要加密和签名
-    - 前端随机产生一串密钥key并使用SM4公钥加密，将该密钥放入HTTP请求头`sm4-key`
+    - 先从 `GET /gateway/protect/key` 获取 Gateway 的 SM2 公钥。
+    - 随机生成一次性 SM4 密钥，用 SM2 公钥封装。调用 `GET /gateway/protect/urls` 时传入 `sm4-key: <封装后的密钥>` 和 `sym-alg: SM4`。
+    - 用该 SM4 密钥解密响应 `Result.data`，解析为 `{ crypto: [], sign: [] }`。初始化或刷新时加载，后续按原始入口路径本地匹配。
+    - 业务加密请求单独生成 SM4 密钥，并通过同样的 SM2 公钥封装。
 - 请求加密
   - 前端对GET的Query参数param1=value1&param2=value2用上述随机串key进行SM4加密（注意param要排序）
   - 前端对POST的JSON Body用上述key进行SM4加密
