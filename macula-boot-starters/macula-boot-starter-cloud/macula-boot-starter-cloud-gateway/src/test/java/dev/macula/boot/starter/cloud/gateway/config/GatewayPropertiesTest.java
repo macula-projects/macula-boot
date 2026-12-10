@@ -49,6 +49,7 @@ class GatewayPropertiesTest {
         assertThat(properties.isForceCrypto()).isFalse();
         assertThat(properties.isForceSign()).isTrue();
         assertThat(properties.isTraceIdResponseHeaderEnabled()).isTrue();
+        assertThat(properties.getProtectUrls().isForceCrypto()).isFalse();
         assertThat(properties.getProtectUrls().getCrypto()).isEmpty();
         assertThat(properties.getProtectUrls().getSign()).isEmpty();
         assertThat(properties.getProtectUrls().getSensitive()).isEmpty();
@@ -73,6 +74,17 @@ class GatewayPropertiesTest {
                 .containsEntry("realname", List.of("/api/realname/*"));
             assertThat(properties.getGray().isEnabled()).isTrue();
         });
+    }
+
+    /** 清单加密开关独立于业务接口的同名开关绑定。 */
+    @Test
+    void bindsProtectUrlsForceCryptoIndependently() {
+        contextRunner.withPropertyValues("macula.gateway.force-crypto=false",
+            "macula.gateway.protect-urls.force-crypto=true").run(context -> {
+                var properties = context.getBean(GatewayProperties.class);
+                assertThat(properties.isForceCrypto()).isFalse();
+                assertThat(properties.getProtectUrls().isForceCrypto()).isTrue();
+            });
     }
 
     /** 密码属性不进入自动生成的配置字符串，大小边界在绑定时失败。 */

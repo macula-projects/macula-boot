@@ -130,6 +130,9 @@ public class GatewayProperties {
      */
     @Data
     public static final class ProtectUrl {
+        /** 强制对外分发的 URL 保护清单使用 SM4 加密。 */
+        private boolean forceCrypto = false;
+
         private List<String> crypto = new ArrayList<>();
         private List<String> sign = new ArrayList<>();
 

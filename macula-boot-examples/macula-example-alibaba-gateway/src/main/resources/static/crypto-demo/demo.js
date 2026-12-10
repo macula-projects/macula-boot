@@ -60,7 +60,7 @@
     }
 
     /** 加载演示所需元数据，并核对两条业务路径受到保护。 */
-    async function load() {
+    async function load(force = false) {
         busy = true;
         ready = false;
         controls();
@@ -69,7 +69,7 @@
         show('protect-urls', '等待加载');
         try {
             if (!request) initRequest();
-            const { publicKey, protectUrls } = await request.loadCryptoMetadata(true);
+            const { publicKey, protectUrls } = await request.loadCryptoMetadata(force);
             show('public-key', publicKey);
             show('protect-urls', protectUrls);
             if (
@@ -221,7 +221,7 @@
         event.preventDefault();
         send('post');
     });
-    el('reload').addEventListener('click', load);
+    el('reload').addEventListener('click', () => load(true));
     el('clear').addEventListener('click', () => {
         outputIds.forEach((id) => show(id, '—'));
         status('status', '结果已清空。');

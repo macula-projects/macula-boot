@@ -188,14 +188,27 @@ class BffGatewayIT {
         String publicKey = mapper.readTree(metadata).path("data").asString();
         String path = BffTestAuthorizationServer.SECURE_PATH;
         client.get().uri(GatewayConstants.PROTECT_URLS_ENDPOINT).header(HttpHeaders.HOST, HOST).exchange()
-                .expectStatus().isOk().expectBody().jsonPath("$.data.crypto[0]").isEqualTo(path)
-                .jsonPath("$.data.sign[0]").isEqualTo(path);
+                .expectStatus().isOk().expectBody().jsonPath("$.code")
+                .isEqualTo(ApiResultCode.API_CRYPTO_KEY_NOT_EXIST.getCode());
+        String metadataKey = UUID.randomUUID().toString().replace("-", "");
+        var sm2 = SmUtil.sm2(null, HexUtil.decodeHex(publicKey));
+        String wrappedMetadataKey = sm2.encryptHex(metadataKey, KeyType.PublicKey);
+        byte[] encryptedMetadata = client.get().uri(GatewayConstants.PROTECT_URLS_ENDPOINT).header(HttpHeaders.HOST, HOST)
+                .header(HttpHeaders.ORIGIN, ORIGIN).header(GatewayConstants.SM4_KEY, wrappedMetadataKey)
+                .header(GatewayConstants.SYM_ALG, "SM4").exchange()
+                .expectStatus().isOk().expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().returnResult().getResponseBody();
+        String cipher = mapper.readTree(encryptedMetadata).path("data").asString();
+        var urls = mapper.readTree(SmUtil.sm4(HexUtil.decodeHex(metadataKey)).decryptStr(cipher));
+        assertThat(urls.path("crypto").get(0).asString()).isEqualTo(path);
+        assertThat(urls.path("sign").get(0).asString()).isEqualTo(path);
+        assertThat(urls.has("sensitive")).isFalse();
         client.post().uri(GatewayConstants.PROTECT_KEY_ENDPOINT).header(HttpHeaders.HOST, HOST).exchange()
                 .expectStatus().isNotFound();
         client.get().uri(path).header(HttpHeaders.HOST, HOST).cookie(BffProperties.SESSION_COOKIE, session)
                 .exchange().expectBody().jsonPath("$.code").isEqualTo(ApiResultCode.API_SIGN_PARAMS_NOT_EXIST.getCode());
         String key = UUID.randomUUID().toString().replace("-", "");
-        String wrappedKey = SmUtil.sm2(null, HexUtil.decodeHex(publicKey)).encryptHex(key, KeyType.PublicKey);
+        String wrappedKey = sm2.encryptHex(key, KeyType.PublicKey);
         String timestamp = Long.toString(System.currentTimeMillis());
         String nonce = UUID.randomUUID().toString();
         String signature = DigestUtil.sha256Hex(path + key + timestamp + nonce);
@@ -245,6 +258,7 @@ class BffGatewayIT {
                 "--macula.gateway.protect-urls.sensitive[fixture][0]=" + API,
                 "--macula.gateway.security.ignore-urls[0]=" + BffTestAuthorizationServer.PLAIN_PATH,
                 "--macula.gateway.force-crypto=true",
+                "--macula.gateway.protect-urls.force-crypto=true",
                 "--macula.gateway.protect-urls.crypto[0]=" + BffTestAuthorizationServer.SECURE_PATH,
                 "--macula.gateway.protect-urls.sign[0]=" + BffTestAuthorizationServer.SECURE_PATH,
                 "--spring.cloud.gateway.server.webflux.routes[0].id=fixture",
