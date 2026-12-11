@@ -123,6 +123,9 @@ public class GatewayProperties {
      */
     @Data
     public static final class ProtectUrl {
+        /** 是否要求客户端使用 SM4 获取保护清单。 */
+        private boolean forceCrypto;
+
         private List<String> crypto = new ArrayList<>();
         private List<String> sign = new ArrayList<>();
     }
