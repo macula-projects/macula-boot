@@ -45,3 +45,9 @@ Tests run: 13, Failures: 0, Errors: 0, Skipped: 0 -- in dev.macula.boot.starter.
 Tests run: 8, Failures: 0, Errors: 0, Skipped: 0 -- in dev.macula.example.gateway.crypto.CryptoDemoIT
 BUILD SUCCESS
 ```
+
+## Alibaba Gateway 示例默认启用清单加密
+
+- Node 示例单测 20 项通过。
+- `ProtectUrlsEndpointFilterTest` 13 项、`CryptoDemoIT` 8 项，通过临时本地端口运行，0 失败、0 错误、0 跳过。验证示例配置拒绝缺少密钥的清单请求，SM2 封装的 SM4 密钥可以解密清单，保护业务仍执行加密与签名。
+- 核对构建产物中的 local 配置，Docker profile 继承此配置。示例手动启动工具和文档引用一并删除，自动化 Gateway BFF 测试保留。审查配置、技能及钩子未变更。

@@ -53,7 +53,7 @@ local 配置的 `spring.cloud.gateway.server.webflux.globalcors` 仅允许 HTTP 
 - 启动 Nacos、Redis、`macula-example-alibaba-provider1`、`macula-example-alibaba-consumer` 和当前 Gateway，使用 local 配置。
 - GET echo 和普通 plain 已在网关认证白名单中；POST user 保留现有认证规则，需要准备有效 OAuth Bearer Token 及可用的 introspection 服务。页面不会替代登录流程。
 - 使用现代浏览器和 localhost/HTTPS，必须支持 `crypto.getRandomValues`。Token 只保留在页面内存，不写 localStorage/sessionStorage，不在请求预览中完整回显。
-- 公钥由现有 `GET /gateway/protect/key` 提供，保护清单由 `GET /gateway/protect/urls` 提供。重启 Gateway 后点击“重新加载”取得新公钥。
+- 页面从 `GET /gateway/protect/key` 获取 SM2 公钥，随后携带封装后的 SM4 密钥请求 `GET /gateway/protect/urls`。Gateway 返回密文，页面解密后展示加密与签名规则。重启 Gateway 后可以点击“重新加载”更新公钥和清单。
 
 ### 保护配置
 
@@ -67,6 +67,7 @@ macula:
     sign-switch: true
     force-sign: true
     protect-urls:
+      force-crypto: true
       crypto:
         - /consumer/api/v1/consumer/echo/*
         - /consumer/api/v1/consumer/user
@@ -133,7 +134,7 @@ console.log(userResult.data.userName); // 已还原的对象
 
 此封装通过响应拦截器直接返回后端统一 `Result`，因此调用方读取 `result.data`，无需 `response.json()`，也无需再取一层 Axios `response.data`。HTTP 错误、超时、取消保留 `AxiosError`；业务失败（包括 HTTP 200）统一 reject，可由现有业务 `try/catch` 处理。
 
-示例前端需要 Gateway 支持加密清单。先以默认兼容模式更新 Gateway，再更新前端。调用方迁移完成后开启 `macula.gateway.protect-urls.force-crypto=true`，旧客户端兼容性回退时可先关掉开关。跨域时需在 Gateway 的 CORS 策略中允许 `sm4-key` 和 `sym-alg`。
+示例 local 配置开启 `macula.gateway.protect-urls.force-crypto`，缺少加密头时返回缺少密钥的业务错误。业务接口是否强制加密由上一级 `macula.gateway.force-crypto` 控制。需要兼容旧客户端时，可以在对应 Gateway 配置里把清单开关设为 `false`。新版 Demo 仍会带加密头获取密文。跨域时需在 Gateway 的 CORS 策略中允许 `sm4-key` 和 `sym-alg`。
 
 拦截流程：
 
@@ -234,51 +235,3 @@ mvn -pl macula-boot-examples/macula-example-alibaba-gateway -am verify -Dit.test
 请求体缓存默认上限 10 MiB，签名/加密请求超限返回 HTTP 413；使用 `MACULA_GATEWAY_MAX_CACHED_BODY_SIZE` 可调整。此上限约束现有缓存分支，不能替代入口并发及上传策略。
 
 资源服务器应继续使用已配置的 JWK 等验证来源；仅依赖旧默认 HMAC Secret 的下游应用需显式配置至少 32 字节的 Secret。请求租户切换仅允许 ROOT，普通身份继续采用认证租户。
-
-## SPA BFF 同源示例
-
-示例由 Nginx 在 `https://localhost:5443` 提供独立静态 SPA，把 BFF 和业务 API 转发给两个测试网关。测试授权服务器、API 与 Redis 均运行于本机。同一个 SPA 会话可以访问用户和订单两条现有路由，用户接口需要角色与 MFA。
-
-在仓库根目录先启动一个独立 Redis。下例端口可通过 `MACULA_BFF_REDIS_PORT` 修改。
-
-```sh
-redis-server --bind 127.0.0.1 --port 16391 --save '' --appendonly no
-```
-
-在第二个终端运行集成测试，随后用同一套测试 classpath 启动浏览器示例。
-
-```sh
-export MACULA_BFF_REDIS_PORT=16391
-gateway_module=macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-gateway
-demo_dir="$PWD/macula-boot-examples/macula-example-alibaba-gateway/bff-demo"
-
-mvn -pl "$gateway_module" -am verify -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false \
-  -Dit.test=BffGatewayIT -Dfailsafe.failIfNoSpecifiedTests=false
-
-gateway_classpath=$(python3 - "$gateway_module" <<'PY'
-from pathlib import Path
-import sys
-from xml.etree import ElementTree as ET
-report = next(Path(sys.argv[1], "target/failsafe-reports").glob("TEST-*BffGatewayIT.xml"))
-print(ET.parse(report).find(".//property[@name='java.class.path']").get("value"))
-PY
-)
-export MACULA_BFF_DEMO_SECRET=$(openssl rand -hex 24)
-java -Dmacula.bff.demo.config="$demo_dir" -cp "$gateway_classpath" \
-  dev.macula.boot.starter.cloud.gateway.bff.BffDemoManual
-```
-
-第三个终端为 Nginx 准备本地测试证书和独立发布的静态文件。
-
-```sh
-demo_dir="$PWD/macula-boot-examples/macula-example-alibaba-gateway/bff-demo"
-demo_runtime=$(mktemp -d)
-mkdir "$demo_runtime/site"
-cp "$demo_dir/index.html" "$demo_runtime/site/"
-cp "$demo_dir/nginx.conf" "$demo_runtime/"
-openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes -subj /CN=localhost \
-  -addext subjectAltName=DNS:localhost -keyout "$demo_runtime/tls.key" -out "$demo_runtime/tls.crt"
-nginx -p "$demo_runtime/" -c nginx.conf -g 'daemon off;'
-```
-
-打开 `https://localhost:5443` 并使用本地测试证书。依次点击登录和调用受保护 API，在 MFA 提示中输入 `123456`，页面会显示用户和业务租户。再点击调用订单路由，验证同一会话可访问带 URL 编码的路径。退出后重新加载页面，确认会话失效。测试使用本地授权服务器，真实 IAM 客户端使用 Gateway Starter 文档中的配置接入。

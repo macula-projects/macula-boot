@@ -125,6 +125,8 @@ macula:
     sign-switch: true
     force-sign: true
     protect-urls:
+      # 示例默认只通过 SM4 密文返回保护清单。
+      force-crypto: true
       crypto:
         - /consumer/api/v1/consumer/echo/*
         - /consumer/api/v1/consumer/user
