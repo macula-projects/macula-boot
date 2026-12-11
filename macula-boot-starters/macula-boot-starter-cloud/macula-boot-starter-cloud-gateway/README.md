@@ -156,13 +156,12 @@ public interface CryptoService {
  * @since 2023/3/23 22:01
  */
 @Component
-@Slf4j
 public class CryptoLocaleServiceImpl implements CryptoService, InitializingBean {
     private SM2 sm2;
 
     @Override
     public String getSm2PublicKey() {
-        return HexUtil.encodeHexStr(sm2.getPublicKey().getEncoded());
+        return HexUtil.encodeHexStr(sm2.getQ(false));
     }
 
     @Override
@@ -172,34 +171,34 @@ public class CryptoLocaleServiceImpl implements CryptoService, InitializingBean 
 
     @Override
     public String encrypt(String plainText, String sm4Key) {
-        return SmUtil.sm4(sm4Key.getBytes(StandardCharsets.UTF_8)).encryptBase64(plainText);
+        return SmUtil.sm4(HexUtil.decodeHex(sm4Key)).encryptBase64(plainText);
     }
 
     @Override
     public String decrypt(String secretText, String sm4Key) {
-        return SmUtil.sm4(sm4Key.getBytes(StandardCharsets.UTF_8)).decryptStr(secretText);
+        return SmUtil.sm4(HexUtil.decodeHex(sm4Key)).decryptStr(secretText);
     }
 
     @Override
     public void afterPropertiesSet() throws Exception {
         KeyPair pair = SecureUtil.generateKeyPair("SM2");
         sm2 = SmUtil.sm2(pair.getPrivate(), pair.getPublic());
-        if (log.isDebugEnabled()) {
-            log.debug("sm2 public key: {}", HexUtil.encodeHexStr(sm2.getPublicKey().getEncoded()));
-            log.debug("sm2 private key: {}", HexUtil.encodeHexStr(sm2.getPrivateKey().getEncoded()));
-            log.debug("sm4 encrypted key: {}", sm2.encryptBase64("1234567890abcdef", KeyType.PublicKey));
-        }
     }
 }
 ```
 
+#### 加密返回保护清单
+
+客户端先请求 `GET /gateway/protect/key`，生成 16 字节随机 SM4 密钥并用 32 位十六进制表示。用 SM2 公钥封装该值，然后以 `sm4-key` 和 `sym-alg: SM4` 调用 `GET /gateway/protect/urls`。返回的 `data` 为 Base64 密文，用同一 SM4 密钥解密并解析 `crypto`、`sign` 两个路径数组。跨域调用时在 CORS 配置中允许这两个请求头。清单响应含 `Cache-Control: no-store`。
+
+`macula.gateway.protect-urls.force-crypto` 默认为 `false`，兼容完全省略两个加密头的旧客户端。建议先升级全部 Gateway 副本，再升级客户端，最后按需开启强制加密。强制模式缺少两个头时返回 `B0402`。头部不完整或无效、解封或加密失败返回 `B0401`。业务加密由原有 `macula.gateway.force-crypto` 单独控制。
+
 #### 前端流程
 
 - 密钥协商
-    - 前端获取需要加密或者签名的接口：/gateway/protect/urls，返回{ crypto: [], sign: [] }，如果与当前请求匹配，则执行下述流程
-    - 前端获取公钥：/gateway/protect/key
+    - 前端获取公钥，再按上一节协议获取需要加密或签名的路径
     - 前端根据URL规则判断是否要加密和签名
-    - 前端随机产生一串密钥key并使用SM4公钥加密，将该密钥放入HTTP请求头`sm4-key`
+    - 前端生成 16 字节随机 SM4 密钥，用 32 位十六进制表示后以 SM2 公钥封装，将封装值放入 HTTP 请求头`sm4-key`
 - 请求加密
   - 前端对GET的Query参数param1=value1&param2=value2用上述随机串key进行SM4加密（注意param要排序）
   - 前端对POST的JSON Body用上述key进行SM4加密
@@ -285,6 +284,90 @@ public class RedisConfiguration {
     }
 }
 ```
+
+### SPA BFF
+
+SPA 使用接口加密或签名时，同源入口还需转发 `GET /gateway/protect/key` 和 `GET /gateway/protect/urls`。两者在同源校验后提供现有公钥和保护规则。启用加密的多副本部署应为 `CryptoService` 配置共享 SM2 密钥，或确保获取公钥和提交加密请求到达同一实例。
+
+BFF 会话经过认证后，原有 `macula.gateway.security.ignore-urls` 继续豁免 URL 角色校验。角色授权拒绝采用既有 HTTP 401 及业务错误体。
+
+每个 SPA 独立发布。入口代理在同一 HTTPS Origin 提供页面，并把 `/bff/` 端点和业务 API 请求转给同一 Gateway。代理保留公开 `Host`（含非默认端口）和 Gateway 路由使用的业务路径，并清理客户端传入的 `Forwarded` 和 `X-Forwarded-*`。Gateway 根据 `Host` 选择登记，从登记的 Origin 构造回调和登录回跳。TLS 可在入口代理终止。
+
+在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为每个 SPA 在 IAM 登记支持授权码、PKCE S256 和刷新授权的机密客户端。BFF 使用 `client_secret_basic` 和客户端获准的 OAuth Scope。
+
+#### 单 SPA 配置
+
+单入口使用 `macula.gateway.bff.origin` 和 `macula.gateway.bff.oauth.*`。在 IAM 登记精确回调 `https://app.example.com/bff/oauth2/callback`。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      origin: https://app.example.com
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      oauth:
+        client-id: orders-web
+        client-secret: ${BFF_CLIENT_SECRET}
+        authorization-uri: https://iam.example.com/oauth2/authorize
+        token-uri: https://iam.example.com/oauth2/token
+```
+
+#### 多 SPA 配置与本地联调
+
+使用 `macula.gateway.bff.clients.<name>.origin` 和 `macula.gateway.bff.clients.<name>.oauth.*` 按 SPA 分别登记。登记名使用小写字母、数字和连字符，并用于生成稳定的 Cookie 名。全局 `idle-timeout` 和 `absolute-timeout` 适用于所有登记。启用时须在单 SPA 和多 SPA 配置中选一种，缺少必填项或重复 Origin 会拒绝启动。HTTPS 默认端口和主机名大小写会归一化。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      clients:
+        admin:
+          origin: https://localhost:5173
+          oauth:
+            client-id: admin-web
+            client-secret: ${BFF_ADMIN_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+        orders:
+          origin: https://localhost:5174
+          oauth:
+            client-id: orders-web
+            client-secret: ${BFF_ORDERS_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+```
+
+分别在 IAM 登记以下精确回调。
+
+| SPA | 浏览器入口 | IAM 回调 |
+| --- | --- | --- |
+| admin | `https://localhost:5173` | `https://localhost:5173/bff/oauth2/callback` |
+| orders | `https://localhost:5174` | `https://localhost:5174/bff/oauth2/callback` |
+
+两个本地 SPA 使用浏览器信任的 `localhost` HTTPS 证书，无需修改 `hosts`。两个入口的 `/bff/**` 和业务请求均代理到同一个 Gateway。Vite 联调时为对应代理设置 `changeOrigin: false`，使 Gateway 分别收到 `Host: localhost:5173` 和 `Host: localhost:5174`。每个页面用相对路径调用自己的 BFF 和 API。在同一个浏览器分别登录后，退出一侧，另一侧的会话仍可使用。
+
+启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。
+
+浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前登记的 BFF 会话。未登记 Host 访问 BFF 专用端点返回 `404`，普通 API 继续沿用既有规则。浏览器不调用 IAM Token 端点。
+
+多 SPA 模式为每条登记使用独立的登录和会话 Cookie，例如 `__Host-macula-bff-admin-login` 和 `__Host-macula-bff-admin-session`。浏览器会向同一主机的不同端口发送匹配该主机的 Cookie。Gateway 只读写当前登记的 Cookie，业务转发时移除整个 Cookie 头。需要浏览器主机级隔离的部署为各 SPA 使用独立主机名。
+
+Gateway 副本使用同一个网关 Redis 和同一套 BFF 登记。Redis 按公开 Origin 与 OAuth `client-id` 隔离各登记。从单 SPA 切换至多 SPA 后用户需重新登录。更改登记名、客户端或 Origin 后亦需重新登录。完成所有副本配置切换后再开放第二个 SPA。
+
+#### 本地 HTTP 调试
+
+浏览器 Origin 默认允许回环 HTTP。调试入口使用 `localhost`、`127.0.0.1` 或 IPv6 回环，并在 IAM 登记精确回调，例如 `http://127.0.0.1:5900/bff/oauth2/callback`。调试入口的宿主端口绑定在回环地址。
+
+浏览器 HTTP 授权地址也使用回环。若 Token 端点在受控的本地 Compose 网络内，通过 `macula.gateway.bff.local-http-token-host` 指定实际 IAM 服务名，例如 `macula-cloud-iam`，然后使用 `http://macula-cloud-iam:9010/oauth2/token`。该内部 HTTP Token 服务例外只用于回环 HTTP 浏览器入口。
+
+开发模式的登录和会话 Cookie 单独命名，HTTPS 登记保留原有 Cookie。开发 Cookie 仅用于本机调试，保留 HttpOnly 和 SameSite。Gateway 仍校验同源、state 和写请求的 CSRF；浏览器通过同源入口访问业务路径。
+
+生产环境限制 Redis 访问并保护 Redis 持久化数据与客户端秘密。入口访问日志应排除 Cookie、Authorization 和回调查询参数。BFF 默认关闭。停用时先停止从 SPA 入口向 Gateway 转发 BFF 请求，再设置 `macula.gateway.bff.enabled=false`。
 
 ## 依赖引入
 
