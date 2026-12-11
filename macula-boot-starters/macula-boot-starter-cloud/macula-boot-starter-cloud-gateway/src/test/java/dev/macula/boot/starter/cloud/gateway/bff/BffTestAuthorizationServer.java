@@ -60,17 +60,22 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     static final String UNAVAILABLE_TOKEN = "fixture-introspection-unavailable";
 
     private final HttpServer server;
-    private final String clientSecret;
+    private final Map<String, Client> clients;
     private final Map<String, Map<String, String>> grants = new ConcurrentHashMap<>();
-    private final Map<String, Instant> tokens = new ConcurrentHashMap<>();
+    private final Map<String, AccessToken> tokens = new ConcurrentHashMap<>();
     private final Map<String, String> refreshTokens = new ConcurrentHashMap<>();
     private final JsonMapper mapper = JsonMapper.builder().build();
-    private final AtomicInteger refreshes = new AtomicInteger();
+    private final Map<String, AtomicInteger> refreshes = new ConcurrentHashMap<>();
     private final AtomicReference<String> latestToken = new AtomicReference<>();
 
-    /** 启动仅监听本机的 IAM 及 API 测试服务。 */
+    /** 启动兼容已有单客户端测试的 IAM 及 API 服务。 */
     BffTestAuthorizationServer(int port, String clientSecret) throws IOException {
-        this.clientSecret = clientSecret;
+        this(port, Map.of(CLIENT, new Client(clientSecret, null, USER)));
+    }
+
+    /** 在回环地址启动支持独立 OAuth 客户端及精确回调的测试服务。 */
+    BffTestAuthorizationServer(int port, Map<String, Client> clients) throws IOException {
+        this.clients = Map.copyOf(clients);
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/oauth2/authorize", this::authorize);
         server.createContext("/oauth2/token", this::token);
@@ -91,7 +96,13 @@ final class BffTestAuthorizationServer implements AutoCloseable {
 
     /** 返回处理成功的续期次数。 */
     int refreshCount() {
-        return refreshes.get();
+        return refreshes.values().stream().mapToInt(AtomicInteger::get).sum();
+    }
+
+    /** 返回指定客户端处理成功的续期次数。 */
+    int refreshCount(String clientId) {
+        var count = refreshes.get(clientId);
+        return count == null ? 0 : count.get();
     }
 
     /** 返回最近一次服务端令牌，用于比较两个网关入口。 */
@@ -103,8 +114,10 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     private void authorize(HttpExchange exchange) throws IOException {
         var query = form(exchange.getRequestURI().getRawQuery());
         var redirect = query.get("redirect_uri");
-        if (!CLIENT.equals(query.get("client_id")) || !"S256".equals(query.get("code_challenge_method"))
-                || redirect == null || !"/bff/oauth2/callback".equals(URI.create(redirect).getPath())
+        var client = clients.get(query.getOrDefault("client_id", ""));
+        if (client == null || !"S256".equals(query.get("code_challenge_method"))
+                || redirect == null || !BffProperties.CALLBACK.equals(URI.create(redirect).getPath())
+                || (client.callback() != null && !client.callback().toString().equals(redirect))
                 || query.get("state") == null || query.get("code_challenge") == null) {
             send(exchange, 400, Map.of("error", "invalid_request"));
             return;
@@ -119,36 +132,47 @@ final class BffTestAuthorizationServer implements AutoCloseable {
 
     /** 消费授权码或轮换 refresh token，仅向认证的测试客户端发放凭据。 */
     private void token(HttpExchange exchange) throws IOException {
-        String expected = "Basic " + Base64.getEncoder().encodeToString((CLIENT + ":" + clientSecret)
-                .getBytes(StandardCharsets.UTF_8));
-        if (!expected.equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+        String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+        String clientId = clients.entrySet().stream()
+                .filter(entry -> basicCredentials(entry.getKey(), entry.getValue().secret()).equals(authorization))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+        if (clientId == null) {
             send(exchange, 401, Map.of("error", "invalid_client"));
             return;
         }
         var form = requestForm(exchange);
         if ("authorization_code".equals(form.get("grant_type"))) {
-            var grant = grants.remove(form.getOrDefault("code", ""));
-            if (grant == null || !grant.get("redirect_uri").equals(form.get("redirect_uri"))
-                    || !grant.get("code_challenge").equals(digest(form.get("code_verifier")))) {
+            String code = form.getOrDefault("code", "");
+            var grant = grants.get(code);
+            if (grant == null || !clientId.equals(grant.get("client_id"))
+                    || !grant.get("redirect_uri").equals(form.get("redirect_uri"))
+                    || !grant.get("code_challenge").equals(digest(form.get("code_verifier")))
+                    || !grants.remove(code, grant)) {
                 send(exchange, 400, Map.of("error", "invalid_grant"));
                 return;
             }
-            issue(exchange, 4);
+            issue(exchange, clientId, 4);
         } else if ("refresh_token".equals(form.get("grant_type"))
-                && refreshTokens.remove(form.getOrDefault("refresh_token", "")) != null) {
-            refreshes.incrementAndGet();
-            issue(exchange, 60);
+                && refreshTokens.remove(form.getOrDefault("refresh_token", ""), clientId)) {
+            refreshes.computeIfAbsent(clientId, ignored -> new AtomicInteger()).incrementAndGet();
+            issue(exchange, clientId, 60);
         } else {
             send(exchange, 400, Map.of("error", "invalid_grant"));
         }
     }
 
-    /** 发行带短期过期时间的 opaque token 和一次性 refresh token。 */
-    private void issue(HttpExchange exchange, int seconds) throws IOException {
+    /** 构造应由对应机密 OAuth 客户端提供的 Basic 凭据。 */
+    private String basicCredentials(String clientId, String secret) {
+        return "Basic " + Base64.getEncoder().encodeToString((clientId + ":" + secret)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 发行带短期过期时间的 opaque token 和仅限当前客户端的 refresh token。 */
+    private void issue(HttpExchange exchange, String clientId, int seconds) throws IOException {
         String access = BffSessionService.secret();
         String refresh = BffSessionService.secret();
-        tokens.put(access, Instant.now().plusSeconds(seconds));
-        refreshTokens.put(refresh, access);
+        tokens.put(access, new AccessToken(clients.get(clientId).user(), Instant.now().plusSeconds(seconds)));
+        refreshTokens.put(refresh, clientId);
         latestToken.set(access);
         send(exchange, 200, Map.of("token_type", "Bearer", "access_token", access,
                 "refresh_token", refresh, "expires_in", seconds));
@@ -161,13 +185,13 @@ final class BffTestAuthorizationServer implements AutoCloseable {
             send(exchange, 503, Map.of("error", "temporarily_unavailable"));
             return;
         }
-        Instant expiry = tokens.get(token);
-        if (expiry == null || !expiry.isAfter(Instant.now())) {
+        var access = tokens.get(token);
+        if (access == null || !access.expiry().isAfter(Instant.now())) {
             send(exchange, 200, Map.of("active", false));
             return;
         }
-        send(exchange, 200, Map.of("active", true, "sub", USER, "jti", BffSessionService.secret(),
-                "tenantId", 73, SecurityConstants.AUTHORITIES_KEY, List.of(ROLE), "exp", expiry.getEpochSecond()));
+        send(exchange, 200, Map.of("active", true, "sub", access.user(), "jti", BffSessionService.secret(),
+                "tenantId", 73, SecurityConstants.AUTHORITIES_KEY, List.of(ROLE), "exp", access.expiry().getEpochSecond()));
     }
 
     /** 发出由当前有效 OAuth 凭据绑定的 MFA 挑战。 */
@@ -204,7 +228,13 @@ final class BffTestAuthorizationServer implements AutoCloseable {
                 }
                 send(exchange, 200, Map.of("user", claims.getSubject(), "tenantId", claims.getLongClaim("tenantId"),
                         "cookieForwarded", exchange.getRequestHeaders().containsKey("Cookie"),
-                        "proofForwarded", exchange.getRequestHeaders().containsKey("X-Macula-Mfa-Code")));
+                        "proofForwarded", exchange.getRequestHeaders().containsKey("X-Macula-Mfa-Code"),
+                        "clientIp", exchange.getRequestHeaders().getOrDefault("X-Forwarded-For", List.of()),
+                        "forwardedHost", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Host", List.of()),
+                        "forwardedProto", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Proto", List.of()),
+                        "forwardedPort", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Port", List.of()),
+                        "forwardedPrefix", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Prefix", List.of()),
+                        "forwardedPresent", exchange.getRequestHeaders().containsKey("Forwarded")));
                 return;
             } catch (java.text.ParseException error) {
                 send(exchange, 401, Map.of("error", "expected_internal_jwt"));
@@ -221,6 +251,9 @@ final class BffTestAuthorizationServer implements AutoCloseable {
 
     /** 将 fixture 使用的查询或表单参数解码为键值对。 */
     private Map<String, String> form(String value) {
+        if (value == null) {
+            return Map.of();
+        }
         Map<String, String> result = new HashMap<>();
         for (String field : value.split("&")) {
             var pair = field.split("=", 2);
@@ -250,6 +283,20 @@ final class BffTestAuthorizationServer implements AutoCloseable {
         try (var response = exchange.getResponseBody()) {
             response.write(bytes);
         }
+    }
+
+    /**
+     * 登记 fixture 的客户端秘密、可选精确回调和内省主体。
+     * @since 6.1.0
+     */
+    record Client(String secret, URI callback, String user) {
+    }
+
+    /**
+     * 保存测试令牌所属的主体和过期时间。
+     * @since 6.1.0
+     */
+    private record AccessToken(String user, Instant expiry) {
     }
 
     /** 关闭回环测试服务。 */

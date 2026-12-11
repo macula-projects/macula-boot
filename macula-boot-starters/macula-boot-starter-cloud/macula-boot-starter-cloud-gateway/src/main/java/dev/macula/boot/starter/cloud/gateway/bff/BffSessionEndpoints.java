@@ -48,15 +48,13 @@ final class BffSessionEndpoints implements WebHandler {
 
     static final String SELECTED_ROUTE = BffSessionEndpoints.class.getName() + ".selectedRoute";
 
-    private final BffSessionService service;
-    private final BffProperties properties;
+    private final BffClientRegistry registry;
     private final RoutePredicateHandlerMapping routes;
     private final JsonMapper mapper = JsonMapper.builder().build();
 
     /** 创建仅由 BFF 安全链调用的会话端点。 */
-    BffSessionEndpoints(BffSessionService service, BffProperties properties, RoutePredicateHandlerMapping routes) {
-        this.service = service;
-        this.properties = properties;
+    BffSessionEndpoints(BffClientRegistry registry, RoutePredicateHandlerMapping routes) {
+        this.registry = registry;
         this.routes = routes;
     }
 
@@ -77,7 +75,7 @@ final class BffSessionEndpoints implements WebHandler {
     /** 只派发实际匹配的 Gateway HTTP 路由，本地处理器没有回退入口。 */
     private Mono<Void> dispatchApi(ServerWebExchange exchange) {
         // 入口已校验 Host 和 Origin。TLS 在入口代理终止时，仍用公开 Origin 执行 Gateway 的 CORS 判断。
-        var origin = properties.origin();
+        var origin = BffClientRegistry.registration(exchange).properties().origin();
         var browserUri = UriComponentsBuilder.fromUri(exchange.getRequest().getURI())
                 .scheme(origin.getScheme()).host(origin.getHost()).port(origin.getPort()).build(true).toUri();
         var browserExchange = exchange.mutate().request(request -> request.uri(browserUri)).build();
@@ -99,24 +97,28 @@ final class BffSessionEndpoints implements WebHandler {
 
     /** 创建一次性浏览器绑定并发起 IAM 授权。 */
     private Mono<Void> login(ServerWebExchange exchange) {
-        return service.beginLogin().flatMap(login -> {
-            setCookie(exchange, BffProperties.LOGIN_COOKIE, login.cookie(), "Lax", BffProperties.LOGIN_TTL);
+        var registration = BffClientRegistry.registration(exchange);
+        return registry.service(exchange).beginLogin().flatMap(login -> {
+            setCookie(exchange, registration, registration.loginCookie(), login.cookie(), "Lax", BffProperties.LOGIN_TTL);
             return redirect(exchange, URI.create(login.location()));
         }).onErrorResume(error -> error(exchange, error));
     }
 
     /** 校验 state 与临时 Cookie 后创建全新会话，立即去除回调参数。 */
     private Mono<Void> callback(ServerWebExchange exchange) {
-        setCookie(exchange, BffProperties.LOGIN_COOKIE, "", "Lax", Duration.ZERO);
+        var registration = BffClientRegistry.registration(exchange);
+        setCookie(exchange, registration, registration.loginCookie(), "", "Lax", Duration.ZERO);
         var code = exchange.getRequest().getQueryParams().get("code");
         var state = exchange.getRequest().getQueryParams().get("state");
         if (code == null || code.size() != 1 || state == null || state.size() != 1
                 || exchange.getRequest().getQueryParams().containsKey("error")) {
             return BffRequestBoundaryFilter.reject(exchange, HttpStatus.UNAUTHORIZED);
         }
-        return service.completeLogin(cookie(exchange, BffProperties.LOGIN_COOKIE), state.get(0), code.get(0))
+        return registry.service(exchange)
+                .completeLogin(cookie(exchange, registration.loginCookie()), state.get(0), code.get(0))
                 .flatMap(id -> {
-                    setCookie(exchange, BffProperties.SESSION_COOKIE, id, "Strict", properties.absoluteTimeout());
+                    var properties = registration.properties();
+                    setCookie(exchange, registration, registration.sessionCookie(), id, "Strict", properties.absoluteTimeout());
                     return redirect(exchange, properties.origin().resolve("/"));
                 }).onErrorResume(error -> error(exchange, error));
     }
@@ -134,9 +136,10 @@ final class BffSessionEndpoints implements WebHandler {
 
     /** 以当前会话的 CSRF 值授权登出并清除浏览器凭据。 */
     private Mono<Void> logout(ServerWebExchange exchange) {
-        return service.logout(cookie(exchange, BffProperties.SESSION_COOKIE), csrf(exchange))
+        var registration = BffClientRegistry.registration(exchange);
+        return registry.service(exchange).logout(cookie(exchange, registration.sessionCookie()), csrf(exchange))
                 .then(Mono.defer(() -> {
-                    setCookie(exchange, BffProperties.SESSION_COOKIE, "", "Strict", Duration.ZERO);
+                    setCookie(exchange, registration, registration.sessionCookie(), "", "Strict", Duration.ZERO);
                     return BffRequestBoundaryFilter.reject(exchange, HttpStatus.NO_CONTENT);
                 })).onErrorResume(error -> error(exchange, error));
     }
@@ -154,8 +157,9 @@ final class BffSessionEndpoints implements WebHandler {
     }
 
     /** 设置限于本 Host 的安全 Cookie。 */
-    private void setCookie(ServerWebExchange exchange, String name, String value, String sameSite, Duration age) {
-        exchange.getResponse().addCookie(ResponseCookie.from(name, value).httpOnly(true).secure(true)
+    private void setCookie(ServerWebExchange exchange, BffClientRegistration registration, String name, String value,
+            String sameSite, Duration age) {
+        exchange.getResponse().addCookie(ResponseCookie.from(name, value).httpOnly(true).secure(registration.secureCookie())
                 .path("/").sameSite(sameSite).maxAge(age).build());
     }
 

@@ -19,9 +19,12 @@ package dev.macula.boot.starter.cloud.gateway.config;
 
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
+import dev.macula.boot.starter.cloud.gateway.bff.BffProperties;
 import dev.macula.boot.starter.cloud.gateway.crypto.CryptoService;
 import dev.macula.boot.starter.cloud.gateway.filter.BodyGlobalFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.CryptoGlobalFilter;
+import dev.macula.boot.starter.cloud.gateway.filter.ForwardedHeadersWebFilter;
+import dev.macula.boot.starter.cloud.gateway.filter.ForwardedRequestHeadersFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.GrayscalePublishGlobalFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.NimbusJwkSetEndpointFilter;
 import dev.macula.boot.starter.cloud.gateway.filter.ProtectUrlsEndpointFilter;
@@ -33,6 +36,7 @@ import dev.macula.boot.starter.cloud.gateway.mfa.SensitiveMfaIamClient;
 import dev.macula.boot.starter.cloud.gateway.mfa.SensitiveMfaProofCache;
 import dev.macula.boot.starter.cloud.gateway.security.ResourceServerConfiguration;
 import io.micrometer.tracing.Tracer;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -43,9 +47,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerProperties;
+import org.springframework.cloud.gateway.filter.headers.TrustedProxies;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.core.env.Environment;
 import org.jspecify.annotations.Nullable;
 import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -63,6 +69,40 @@ import org.springframework.web.reactive.function.client.WebClient;
 @EnableConfigurationProperties(GatewayProperties.class)
 @Import({ResourceServerConfiguration.class, JwtConfiguration.class})
 public class GatewayAutoConfiguration {
+
+    /**
+     * 启用统一标准转发头时读取真实 TCP 对端和代理元数据。
+     *
+     * @param properties Gateway 配置
+     * @param environment 用于读取服务器和可信代理配置
+     * @param bffProperties 已启用的 BFF 登记，可为空
+     * @return Gateway 入口过滤器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+    @ConditionalOnProperty(prefix = "macula.gateway.forwarded-headers", name = "enabled", havingValue = "true")
+    public ForwardedHeadersWebFilter forwardedHeadersWebFilter(GatewayProperties properties, Environment environment,
+            ObjectProvider<BffProperties> bffProperties) {
+        BffProperties bff = bffProperties.getIfAvailable();
+        return ForwardedHeadersWebFilter.withBffOrigins(properties.getForwardedHeaders(),
+                environment.getProperty(TrustedProxies.PROPERTY),
+                environment.getProperty("server.forward-headers-strategy"),
+                bff == null ? Set.of() : bff.publicOrigins());
+    }
+
+    /**
+     * 在常规出站头过滤后覆盖 HTTP 转发元数据。
+     *
+     * @return Gateway 出站头过滤器
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
+    @ConditionalOnProperty(prefix = "macula.gateway.forwarded-headers", name = "enabled", havingValue = "true")
+    public ForwardedRequestHeadersFilter forwardedRequestHeadersFilter() {
+        return new ForwardedRequestHeadersFilter();
+    }
 
     @Bean
     @ConditionalOnProperty(value = "macula.cloud.gray.enabled", havingValue = "true", matchIfMissing = true)

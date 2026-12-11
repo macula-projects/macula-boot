@@ -18,6 +18,7 @@
 package dev.macula.boot.starter.cloud.gateway.bff;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import org.springframework.core.Ordered;
@@ -47,12 +48,15 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
     private static final String ACCESS_CONTROL_PREFIX = "access-control-";
     private static final Pattern AMBIGUOUS_ESCAPE = Pattern.compile("%[0-9a-fA-F]{2}");
 
-    private final BffProperties properties;
+    private final Map<String, BffClientRegistration> registrations;
+    private final boolean normalizeAuthority;
     private final GatewayProperties gateway;
 
     /** 创建固定 Origin 的 BFF 入口过滤器。 */
     public BffRequestBoundaryFilter(BffProperties properties, GatewayProperties gateway) {
-        this.properties = properties;
+        this.registrations = BffClientRegistration.registrations(properties);
+        this.normalizeAuthority = !properties.clients().isEmpty()
+                || "http".equals(properties.origin().getScheme());
         this.gateway = gateway;
     }
 
@@ -61,10 +65,15 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         var request = exchange.getRequest();
         var headers = request.getHeaders();
-        var host = headers.getFirst(HttpHeaders.HOST);
+        var hosts = headers.getOrEmpty(HttpHeaders.HOST);
+        if (hosts.size() > 1) {
+            return reject(exchange, HttpStatus.BAD_REQUEST);
+        }
+        String host = hosts.size() == 1 ? hosts.get(0) : null;
+        var registration = registrations.get(BffClientRegistration.authority(host, normalizeAuthority));
         var path = request.getURI().getRawPath();
         var decodedPath = request.getURI().getPath();
-        if (!properties.origin().getRawAuthority().equalsIgnoreCase(host)) {
+        if (registration == null) {
             return isSessionPath(decodedPath) ? reject(exchange, HttpStatus.NOT_FOUND)
                     : chain.filter(exchange);
         }
@@ -82,7 +91,7 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
         var origins = headers.getOrEmpty(HttpHeaders.ORIGIN);
         var fetchSite = headers.getFirst("Sec-Fetch-Site");
         if (method.equals(HttpMethod.OPTIONS) || method.equals(HttpMethod.TRACE) || origins.size() > 1
-                || (!origins.isEmpty() && !properties.origin().toString().equals(origins.get(0)))
+                || (!origins.isEmpty() && !registration.properties().origin().toString().equals(origins.get(0)))
                 || (kind != RequestKind.CALLBACK && ("cross-site".equals(fetchSite) || "same-site".equals(fetchSite)))
                 || headers.containsHeader(HttpHeaders.UPGRADE)) {
             return reject(exchange, HttpStatus.FORBIDDEN);
@@ -95,6 +104,7 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
                 && (isSessionPath(decodedPath) || isInfrastructurePath(decodedPath) || !isUnambiguousPath(path))) {
             return reject(exchange, HttpStatus.NOT_FOUND);
         }
+        exchange.getAttributes().put(BffClientRegistry.REGISTRATION, registration);
         exchange.getAttributes().put(REQUEST_KIND, kind);
         if (kind == RequestKind.METADATA) {
             // Origin 已在公开入口校验，旧过滤器不再以 TLS 终止后的内部 URL 判断跨域。

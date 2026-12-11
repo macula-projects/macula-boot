@@ -44,6 +44,17 @@ Jackson 3 请求反序列化保留基本类型字段接收 `null` 的历史行�
 
 升级自定义扩展时，将 `AbstractReadWriteJackson2HttpMessageConverter`、`MappingApiJackson2HttpMessageConverter` 分别替换为去掉名称中 `2` 的新类。Jackson API 使用 `tools.jackson.*`；共享注解仍使用 `com.fasterxml.jackson.annotation.*`。
 
+### 可信反向代理
+
+后端入口仅可由受信反向代理访问时，可启用 Spring Boot 的标准转发头处理。Gateway 负责校验来源并生成 `X-Forwarded-*`：
+
+```yaml
+server:
+  forward-headers-strategy: framework
+```
+
+Servlet 业务读取 `request.getRemoteAddr()` 获取客户端地址。外部协议、主机、端口及上下文路径由 Spring 根据标准头解析。各环境在启用前须验证所有可达代理都清理调用方提交的转发头。
+
 ### 全局异常处理
 
 如果在Controller每个方法都catch异常，非常不方便，所以默认通过ControllerExceptionAdvice类处理，包括：

@@ -17,6 +17,7 @@
 
 package dev.macula.boot.starter.cloud.gateway.bff;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -40,6 +41,8 @@ import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -47,6 +50,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.server.RouterFunction;
 import org.springframework.web.reactive.function.server.RouterFunctions;
 import org.springframework.web.reactive.function.server.ServerResponse;
+import org.springframework.web.server.WebFilter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -72,13 +76,18 @@ class BffGatewayIT {
     private static final String API = BffTestAuthorizationServer.USER_PATH;
     private static final String ORDER = BffTestAuthorizationServer.ORDER_PATH + "/订单";
     private static final String LOCAL_PATH = "/local-only";
+    private static final String FIXTURE_PEER_OVERRIDE = "X-Bff-Fixture-Peer-Override";
 
     /** 登录事务和刷新在两副本间共享，补验后沿原路由转发内部 JWT。 */
     @Test
     void sameOriginLoginAndProxyAcrossTwoGatewayReplicas() throws Exception {
         String application = "bff-it-" + UUID.randomUUID();
         try (var iam = new BffTestAuthorizationServer(0, "fixture-secret");
-                var first = gateway(iam, application, 0, ORIGIN, "fixture-secret");
+                var first = gateway(iam, application, 0, ORIGIN, "fixture-secret",
+                    "--server.forward-headers-strategy=none", "--macula.gateway.forwarded-headers.enabled=true",
+                    "--spring.cloud.gateway.server.webflux.trusted-proxies=127[.]0[.]0[.]1",
+                    "--macula.gateway.forwarded-headers.public-origins[0]=" + ORIGIN,
+                    "--macula.gateway.forwarded-headers.public-origins[1]=https://api.example.test:8443");
                 var second = gateway(iam, application, 0, ORIGIN, "fixture-secret")) {
             var a = web(first);
             var b = web(second);
@@ -136,8 +145,26 @@ class BffGatewayIT {
             a.get().uri("/oauth2/jwks").header(HttpHeaders.HOST, HOST)
                     .cookie(session.getName(), session.getValue()).exchange().expectStatus().isNotFound();
             a.get().uri(BffTestAuthorizationServer.PLAIN_PATH).header(HttpHeaders.HOST, HOST)
+                    .header("X-Forwarded-For", "192.0.2.55, 203.0.113.5")
+                    .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", HOST)
+                    .header("X-Forwarded-Prefix", "/api")
+                    .header("Forwarded", "for=192.0.2.66;host=untrusted.example.test")
+                    .header(FIXTURE_PEER_OVERRIDE, "fixture")
                     .cookie(session.getName(), session.getValue()).exchange().expectStatus().isOk()
-                    .expectBody().jsonPath("$.user").isEqualTo(BffTestAuthorizationServer.USER);
+                    .expectBody().jsonPath("$.user").isEqualTo(BffTestAuthorizationServer.USER)
+                    .jsonPath("$.clientIp[0]").isEqualTo("203.0.113.5")
+                    .jsonPath("$.forwardedHost[0]").isEqualTo(HOST)
+                    .jsonPath("$.forwardedProto[0]").isEqualTo("https")
+                    .jsonPath("$.forwardedPrefix[0]").isEqualTo("/api")
+                    .jsonPath("$.forwardedPresent").isEqualTo(false);
+            a.get().uri(BffTestAuthorizationServer.PLAIN_PATH).header(HttpHeaders.HOST, "api.example.test:8443")
+                    .header("X-Forwarded-For", "192.0.2.55, 203.0.113.5")
+                    .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", "api.example.test:8443")
+                    .header("X-Forwarded-Port", "8443")
+                    .headers(headers -> headers.setBearerAuth(iam.latestAccessToken()))
+                    .exchange().expectStatus().isOk().expectBody()
+                    .jsonPath("$.clientIp[0]").isEqualTo("203.0.113.5")
+                    .jsonPath("$.forwardedPort[0]").isEqualTo("8443");
             b.get().uri(BffTestAuthorizationServer.PLAIN_PATH).header(HttpHeaders.HOST, "api.example.test")
                     .headers(headers -> headers.setBearerAuth(iam.latestAccessToken()))
                     .exchange().expectStatus().isOk().expectBody().jsonPath("$.user").isEqualTo(BffTestAuthorizationServer.USER);
@@ -335,6 +362,19 @@ class BffGatewayIT {
                 public String decrypt(String secretText, String sm4Key) {
                     return SmUtil.sm4(HexUtil.decodeHex(sm4Key)).decryptStr(secretText);
                 }
+            };
+        }
+
+        /** 模拟请求包装修改可见对端，验证 IP 发布仍使用真实连接。 */
+        @Bean
+        @Order(Ordered.HIGHEST_PRECEDENCE + 4)
+        WebFilter fixturePeerOverride() {
+            return (exchange, chain) -> {
+                if (!exchange.getRequest().getHeaders().containsHeader(FIXTURE_PEER_OVERRIDE)) {
+                    return chain.filter(exchange);
+                }
+                var request = exchange.getRequest().mutate().remoteAddress(new InetSocketAddress("192.0.2.88", 443)).build();
+                return chain.filter(exchange.mutate().request(request).build());
             };
         }
 

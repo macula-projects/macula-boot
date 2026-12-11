@@ -21,6 +21,34 @@
 
 ## 使用配置
 
+### 标准转发头
+
+普通 Bearer、匿名 HTTP 路由和 BFF 共用同一套标准转发头。功能默认关闭，关闭时继续使用 Spring Cloud Gateway 的原有过滤行为。启用时 Gateway 必须显式保留底层连接地址。
+
+```yaml
+server:
+  forward-headers-strategy: none
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          trusted-proxies: '192[.]0[.]2[.]10'
+macula:
+  gateway:
+    forwarded-headers:
+      enabled: true
+      public-origins:
+        - https://admin.example.com:8443
+```
+
+
+仅用 Spring Cloud Gateway 官方 `spring.cloud.gateway.server.webflux.trusted-proxies` 配置实际接入 Gateway 的受控代理。取值为匹配代理地址的 Java 正则。BFF 在认证阶段会清除入站转发头，因此统一出站模式在 BFF 前按同一个规则捕获可信来源，再生成标准头。外部代理须清理客户端提供的转发字段，重新生成 `X-Forwarded-For` 和可信的单值 `X-Forwarded-Host`、`X-Forwarded-Proto`，以及可选的 `X-Forwarded-Port`、`X-Forwarded-Prefix`。TLS 在外部终止时，填写公众协议和显式非默认端口。BFF 的公开 Host 继续按原有 Origin 边界校验。
+
+Gateway 在出站前移除原始 `Forwarded` 和全部 `X-Forwarded-*`，按可信输入和实际路由写回一组 `X-Forwarded-*`。地址来自右向左核验的可信代理链或实际 TCP 对端。公开 scheme、Host 和端口只发布已匹配 `public-origins` 或已启用 BFF Origin 的值。直连请求使用 Gateway 实际连接协议和单值 Host 匹配。启用时，`PreserveHostHeader` 仅对与已验证的公开 authority 一致的原始 Host 生效。没有公开 Origin 仍可传递客户端 IP。前缀由合法的入口前缀和网关实际裁剪的路径段组成。应用 IP 白名单继续检查实际连接对端。
+
+Servlet 下游可通过 Spring 的 `server.forward-headers-strategy: framework` 读取来源和外部 URL。启用下游接收前，先核验所有可达的 Gateway 都会清理原始转发字段，并通过网络隔离保证下游端口仅接受可信转发。回滚 Gateway 前先关闭对应下游的头适配，或将回滚节点与该下游隔离。
+
 下面摘取当前 [Alibaba Gateway application.yml](../../../macula-boot-examples/macula-example-alibaba-gateway/src/main/resources/application.yml) 的 local 网关配置，需与 [Alibaba 配置](../macula-boot-starter-cloud-alibaba/README.md) 的公共及 profile 段合并，不是完整启动文件。Tencent 对应配置见 [Tencent Gateway application.yml](../../../macula-boot-examples/macula-example-tencent-gateway/src/main/resources/application.yml)。
 
 ```yaml
@@ -550,9 +578,13 @@ SPA 使用接口加密或签名时，同源入口还需转发 `GET /gateway/prot
 
 BFF 会话经过认证后，原有 `macula.gateway.security.ignore-urls` 继续豁免 URL 角色校验。角色授权拒绝采用既有 HTTP 401 及业务错误体。
 
-SPA 单独发布。入口代理在同一 HTTPS 域名提供 SPA 页面，并把 `/bff/` 端点和业务 API 请求转给 Gateway。入口保留公开 Host 和业务原路径。Gateway 使用配置的公开 Origin 构造回调，部署时入口应清理客户端传入的 Forwarded 头，Gateway 不应从任意来源信任这些头。
+每个 SPA 独立发布。入口代理在同一 HTTPS Origin 提供页面，并把 `/bff/` 端点和业务 API 请求转给同一 Gateway。代理保留公开 `Host`（含非默认端口）和 Gateway 路由使用的业务路径，并清理客户端传入的 `Forwarded` 和 `X-Forwarded-*`。Gateway 根据 `Host` 选择登记，从登记的 Origin 构造回调和登录回跳。TLS 可在入口代理终止。使用标准转发头功能时，受信入口按公开地址重新生成转发头。见[标准转发头](#标准转发头)。
 
-在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为 BFF 注册支持授权码、PKCE S256 和刷新授权的 confidential client，允许精确回调地址 `https://app.example.com/bff/oauth2/callback`。BFF OAuth 注册使用 `client_secret_basic` 和业务 OAuth scope。
+在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为每个 SPA 在 IAM 登记支持授权码、PKCE S256 和刷新授权的机密客户端。BFF 使用 `client_secret_basic` 和客户端获准的 OAuth Scope。
+
+#### 单 SPA 配置
+
+现有 `macula.gateway.bff.origin` 和 `macula.gateway.bff.oauth.*` 继续可用，原有 Cookie 名和 Redis 会话保持兼容。在 IAM 登记精确回调 `https://app.example.com/bff/oauth2/callback`。
 
 ```yaml
 macula:
@@ -569,8 +601,57 @@ macula:
         token-uri: https://iam.example.com/oauth2/token
 ```
 
+#### 多 SPA 配置与本地联调
+
+使用 `macula.gateway.bff.clients.<name>.origin` 和 `macula.gateway.bff.clients.<name>.oauth.*` 按 SPA 分别登记。登记名使用小写字母、数字和连字符，并用于生成稳定的 Cookie 名。全局 `idle-timeout` 和 `absolute-timeout` 适用于所有登记。启用时须在单 SPA 和多 SPA 配置中选一种，缺少必填项或重复 Origin 会拒绝启动。HTTPS 默认端口和主机名大小写会归一化。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      clients:
+        admin:
+          origin: https://localhost:5173
+          oauth:
+            client-id: admin-web
+            client-secret: ${BFF_ADMIN_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+        orders:
+          origin: https://localhost:5174
+          oauth:
+            client-id: orders-web
+            client-secret: ${BFF_ORDERS_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+```
+
+分别在 IAM 登记以下精确回调。
+
+| SPA | 浏览器入口 | IAM 回调 |
+| --- | --- | --- |
+| admin | `https://localhost:5173` | `https://localhost:5173/bff/oauth2/callback` |
+| orders | `https://localhost:5174` | `https://localhost:5174/bff/oauth2/callback` |
+
+两个本地 SPA 使用浏览器信任的 `localhost` HTTPS 证书，无需修改 `hosts`。两个入口的 `/bff/**` 和业务请求均代理到同一个 Gateway。Vite 联调时为对应代理设置 `changeOrigin: false`，使 Gateway 分别收到 `Host: localhost:5173` 和 `Host: localhost:5174`。每个页面用相对路径调用自己的 BFF 和 API。在同一个浏览器分别登录后，退出一侧，另一侧的会话仍可使用。
+
 启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户、MFA 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。敏感业务发码辅助端点按实际 IAM 契约接入，示例使用可直接输入测试码的 TOTP。
 
-浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前 BFF 会话。浏览器不调用 IAM Token 端点。
+浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前登记的 BFF 会话。未登记 Host 访问 BFF 专用端点返回 `404`，普通 API 继续沿用既有规则。浏览器不调用 IAM Token 端点。
 
-多副本使用同一个网关 Redis、`oauth.client-id` 和公开 Origin。更改客户端或 Origin 后，浏览器需重新登录。生产环境限制 Redis 访问并保护 Redis 持久化数据与客户端秘密。入口访问日志应排除 Cookie、Authorization 和回调查询参数。BFF 默认关闭。停用时先停止从 SPA 入口向 Gateway 转发 BFF 请求，再设置 `macula.gateway.bff.enabled=false`。
+多 SPA 模式为每条登记使用独立的登录和会话 Cookie，例如 `__Host-macula-bff-admin-login` 和 `__Host-macula-bff-admin-session`。浏览器会向同一主机的不同端口发送匹配该主机的 Cookie。Gateway 只读写当前登记的 Cookie，业务转发时移除整个 Cookie 头。需要浏览器主机级隔离的部署为各 SPA 使用独立主机名。
+
+Gateway 副本使用同一个网关 Redis 和同一套 BFF 登记。Redis 按公开 Origin 与 OAuth `client-id` 隔离各登记。继续使用旧单 SPA 配置时原会话可用，切换至多 SPA 后用户需重新登录。更改登记名、客户端或 Origin 后亦需重新登录。完成所有副本配置切换后再开放第二个 SPA。
+
+#### 本地 HTTP 调试
+
+浏览器 Origin 默认允许回环 HTTP。调试入口使用 `localhost`、`127.0.0.1` 或 IPv6 回环，并在 IAM 登记精确回调，例如 `http://127.0.0.1:5900/bff/oauth2/callback`。调试入口的宿主端口绑定在回环地址。
+
+浏览器 HTTP 授权地址也使用回环。若 Token 端点在受控的本地 Compose 网络内，通过 `macula.gateway.bff.local-http-token-host` 指定实际 IAM 服务名，例如 `macula-cloud-iam`，然后使用 `http://macula-cloud-iam:9010/oauth2/token`。该内部 HTTP Token 服务例外只用于回环 HTTP 浏览器入口。
+
+开发模式的登录和会话 Cookie 单独命名，HTTPS 登记保留原有 Cookie。开发 Cookie 仅用于本机调试，保留 HttpOnly 和 SameSite。Gateway 仍校验同源、state 和写请求的 CSRF；浏览器通过同源入口访问业务路径。
+
+生产环境限制 Redis 访问并保护 Redis 持久化数据与客户端秘密。入口访问日志应排除 Cookie、Authorization 和回调查询参数。BFF 默认关闭。停用时先停止从 SPA 入口向 Gateway 转发 BFF 请求，再设置 `macula.gateway.bff.enabled=false`。

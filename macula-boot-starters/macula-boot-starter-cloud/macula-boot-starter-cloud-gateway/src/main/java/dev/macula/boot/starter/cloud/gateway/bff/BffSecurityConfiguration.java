@@ -48,12 +48,12 @@ class BffSecurityConfiguration {
     /** 在旧资源服务链之前匹配 BFF，复用原内省和业务 URL 授权。 */
     @Bean
     @Order(-10)
-    SecurityWebFilterChain bffSecurityWebFilterChain(ServerHttpSecurity http, BffSessionService service,
-            BffProperties properties, ReactiveOpaqueTokenIntrospector introspector,
+    SecurityWebFilterChain bffSecurityWebFilterChain(ServerHttpSecurity http, BffClientRegistry registry,
+            ReactiveOpaqueTokenIntrospector introspector,
             ResourceServerAuthorizationManager authorizationManager, RoutePredicateHandlerMapping routes,
             @Qualifier("gatewayIgnoredUrlsMatcher") ServerWebExchangeMatcher ignoredUrls,
             @Qualifier("accessDeniedHandler") ServerAccessDeniedHandler accessDeniedHandler) {
-        var handler = new BffSessionEndpoints(service, properties, routes);
+        var handler = new BffSessionEndpoints(registry, routes);
         return http.securityMatcher(exchange -> exchange.getAttributes().containsKey(BffRequestBoundaryFilter.REQUEST_KIND)
                         ? ServerWebExchangeMatcher.MatchResult.match() : ServerWebExchangeMatcher.MatchResult.notMatch())
                 .securityContextRepository(NoOpServerSecurityContextRepository.getInstance())
@@ -82,7 +82,7 @@ class BffSecurityConfiguration {
                         // 豁免的是 URL 角色规则。BFF 请求仍须完成前面的会话认证与 CSRF 校验。
                         .matchers(ignoredUrls).authenticated()
                         .anyExchange().access(authorizationManager))
-                .addFilterBefore(new BffSessionAuthenticationConverter(service), SecurityWebFiltersOrder.AUTHENTICATION)
+                .addFilterBefore(new BffSessionAuthenticationConverter(registry), SecurityWebFiltersOrder.AUTHENTICATION)
                 .addFilterAt((exchange, chain) -> handler.handle(exchange), SecurityWebFiltersOrder.LAST)
                 .build();
     }
