@@ -39,11 +39,11 @@ final class BffSessionAuthenticationConverter implements WebFilter {
 
     static final String SESSION = BffSessionAuthenticationConverter.class.getName() + ".session";
 
-    private final BffSessionService service;
+    private final BffClientRegistry registry;
 
     /** 创建仅适用于 BFF 安全链的会话凭据转换器。 */
-    BffSessionAuthenticationConverter(BffSessionService service) {
-        this.service = service;
+    BffSessionAuthenticationConverter(BffClientRegistry registry) {
+        this.registry = registry;
     }
 
     /** 对业务 API 与会话状态投影可信凭据，复用原有内省及安全主体。 */
@@ -56,7 +56,8 @@ final class BffSessionAuthenticationConverter implements WebFilter {
         var request = exchange.getRequest();
         var method = request.getMethod();
         boolean unsafe = !HttpMethod.GET.equals(method) && !HttpMethod.HEAD.equals(method);
-        return service.authenticate(BffSessionEndpoints.cookie(exchange, BffProperties.SESSION_COOKIE),
+        var registration = BffClientRegistry.registration(exchange);
+        return registry.service(exchange).authenticate(BffSessionEndpoints.cookie(exchange, registration.sessionCookie()),
                 unsafe, BffSessionEndpoints.csrf(exchange))
                 .onErrorMap(error -> error instanceof ResponseStatusException ? error
                         : BffSessionService.failure(HttpStatus.SERVICE_UNAVAILABLE))

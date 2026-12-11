@@ -81,6 +81,25 @@ public class GatewayProperties {
     /** 网关内部 JWT 签名配置；默认值兼容既有部署。 */
     private Jwt jwt = new Jwt();
 
+    /** 标准转发头的 HTTP 出站设置。 */
+    private ForwardedHeaders forwardedHeaders = new ForwardedHeaders();
+
+    /**
+     * 网关亲自读取 TCP 对端，只从显式列出的代理接受转发链。
+     *
+     * @since 6.1.0
+     */
+    @Getter
+    @Setter
+    public static final class ForwardedHeaders {
+        /** 是否由本 Starter 统一清理并生成标准转发头。 */
+        private boolean enabled;
+
+        /** 允许发布重定向协议和 authority 的公开 Origin。 */
+        private List<String> publicOrigins = new ArrayList<>();
+    }
+
+
     /**
      * 校验缓存上限，防止以非正数意外关闭限制。
      * @param size 大于零且不超过 int 容量的字节数

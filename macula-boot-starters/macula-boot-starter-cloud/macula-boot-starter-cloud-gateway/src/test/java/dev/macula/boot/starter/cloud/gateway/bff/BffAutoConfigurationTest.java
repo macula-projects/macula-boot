@@ -78,8 +78,54 @@ class BffAutoConfigurationTest {
         });
     }
 
+    /** 两条登记从配置属性绑定，保持单一 WebFilter 和安全链。 */
+    @Test
+    void bindsMultipleRegistrationsWithoutLegacyBeans() {
+        base().withPropertyValues(
+                "macula.gateway.bff.enabled=true",
+                "macula.gateway.bff.clients.admin.origin=https://LOCALHOST:5173",
+                "macula.gateway.bff.clients.admin.oauth.client-id=admin",
+                "macula.gateway.bff.clients.admin.oauth.client-secret=test-only",
+                "macula.gateway.bff.clients.admin.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
+                "macula.gateway.bff.clients.admin.oauth.token-uri=https://iam.example.test/oauth2/token",
+                "macula.gateway.bff.clients.portal.origin=https://localhost:5174",
+                "macula.gateway.bff.clients.portal.oauth.client-id=portal",
+                "macula.gateway.bff.clients.portal.oauth.client-secret=test-only",
+                "macula.gateway.bff.clients.portal.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
+                "macula.gateway.bff.clients.portal.oauth.token-uri=https://iam.example.test/oauth2/token")
+                .run(context -> {
+                    assertThat(context).hasNotFailed().hasSingleBean(BffRequestBoundaryFilter.class)
+                            .hasSingleBean(BffClientRegistry.class).doesNotHaveBean(BffSessionService.class);
+                    assertThat(context.getBean(BffProperties.class).publicOrigins())
+                            .containsExactlyInAnyOrder("https://localhost:5173", "https://localhost:5174");
+                });
+    }
+
+    /** 回环 HTTP 登记无须 profile 或调试开关。 */
+    @Test
+    void loopbackHttpNeedsNoAdditionalSetting() {
+        var local = base().withPropertyValues("macula.gateway.bff.enabled=true",
+                "macula.gateway.bff.clients.admin.origin=http://localhost:5900",
+                "macula.gateway.bff.clients.admin.oauth.client-id=admin",
+                "macula.gateway.bff.clients.admin.oauth.client-secret=test-only",
+                "macula.gateway.bff.clients.admin.oauth.authorization-uri=http://localhost:9010/oauth2/authorize",
+                "macula.gateway.bff.clients.admin.oauth.token-uri=http://localhost:9010/oauth2/token");
+        local.run(context -> assertThat(context).hasNotFailed().hasSingleBean(BffClientRegistry.class));
+        local.withInitializer(context -> context.getEnvironment().setActiveProfiles("prd"))
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(BffClientRegistry.class));
+    }
+
     /** 提供最小依赖和完整的固定入口配置。 */
     private ReactiveWebApplicationContextRunner enabled() {
+        return base().withPropertyValues("macula.gateway.bff.enabled=true", "macula.gateway.bff.origin=https://spa.example.test",
+                "macula.gateway.bff.oauth.client-id=fixture",
+                "macula.gateway.bff.oauth.client-secret=test-only",
+                "macula.gateway.bff.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
+                "macula.gateway.bff.oauth.token-uri=https://iam.example.test/oauth2/token");
+    }
+
+    /** 配置 BFF 安全链所需的既有网关依赖。 */
+    private ReactiveWebApplicationContextRunner base() {
         return new ReactiveWebApplicationContextRunner().withConfiguration(AutoConfigurations.of(BffAutoConfiguration.class))
                 .withUserConfiguration(Security.class)
                 .withBean(GatewayProperties.class, GatewayProperties::new)
@@ -91,12 +137,7 @@ class BffAutoConfigurationTest {
                 .withBean("accessDeniedHandler", ServerAccessDeniedHandler.class,
                         () -> (exchange, denied) -> exchange.getResponse().setComplete())
                 .withBean(RoutePredicateHandlerMapping.class, () -> new RoutePredicateHandlerMapping(
-                        mock(FilteringWebHandler.class), Flux::empty, new GlobalCorsProperties(), new MockEnvironment()))
-                .withPropertyValues("macula.gateway.bff.enabled=true", "macula.gateway.bff.origin=https://spa.example.test",
-                        "macula.gateway.bff.oauth.client-id=fixture",
-                        "macula.gateway.bff.oauth.client-secret=test-only",
-                        "macula.gateway.bff.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
-                        "macula.gateway.bff.oauth.token-uri=https://iam.example.test/oauth2/token");
+                        mock(FilteringWebHandler.class), Flux::empty, new GlobalCorsProperties(), new MockEnvironment()));
     }
 
     /**
