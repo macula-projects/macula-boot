@@ -21,3 +21,7 @@
 ## Recurring
 
 公开网关入口的阻塞操作需隔离。沿用 `REVIEW.md` Security 对公开端点和外部可达拒绝服务的检查，本次用线程隔离、饱和拒绝和明文快路径测试固定边界。
+
+## Deploy — Round 3
+
+评审基线 `46b2016913f1af78c1990bca92605eb63ed63d56`。范围为 Alibaba Gateway 示例强制加密清单、页面提示和回归，以及批准移除的独立 BFF Demo。按 REVIEW.md 检查 Bugs、Security 和 Compliance，发现 0 项，重复 0 项，驳回 0 项。确认 Docker 继承 local 的示例配置，生产 Gateway Starter 未变更。

@@ -23,6 +23,7 @@ import cn.hutool.crypto.SmUtil;
 import cn.hutool.crypto.asymmetric.KeyType;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import dev.macula.boot.result.ApiResultCode;
 import dev.macula.boot.result.Result;
 import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
 import dev.macula.boot.starter.cloud.gateway.constants.GatewayConstants;
@@ -128,6 +129,7 @@ class CryptoDemoIT {
         GatewayProperties properties = Binder.get(environment)
             .bind("macula.gateway", Bindable.of(GatewayProperties.class)).get();
         assertThat(properties.isForceCrypto()).isTrue();
+        assertThat(properties.getProtectUrls().isForceCrypto()).isTrue();
         assertThat(properties.isCryptoSwitch()).isTrue();
         assertThat(properties.isSignSwitch()).isTrue();
         assertThat(properties.isForceSign()).isTrue();
@@ -192,14 +194,14 @@ class CryptoDemoIT {
         }
     }
 
-    /** 同一内置端点支持旧客户端明文和实际 SM2/SM4 加密清单。 */
+    /** 示例默认拒绝缺少加密头的请求，封装密钥后返回可解密的保护清单。 */
     @Test
     void exposesExistingKeyAndProtectedUrls() throws Exception {
         String publicKey = get(GatewayConstants.PROTECT_KEY_ENDPOINT).getStr("data");
         assertThat(publicKey).isEqualTo(CRYPTO.getSm2PublicKey());
-        JSONObject urls = get(GatewayConstants.PROTECT_URLS_ENDPOINT).getJSONObject("data");
-        assertThat(urls.getJSONArray("crypto").toList(String.class))
-            .containsExactly(API + "/echo/*", API + "/user");
+        JSONObject rejected = get(GatewayConstants.PROTECT_URLS_ENDPOINT);
+        assertThat(rejected.getStr("code")).isEqualTo(ApiResultCode.API_CRYPTO_KEY_NOT_EXIST.getCode());
+        assertThat(rejected.get("data")).isNull();
 
         String sm4Key = "0123456789abcdef0123456789abcdef";
         String wrapped = SmUtil.sm2(null, HexUtil.decodeHex(publicKey)).encryptHex(sm4Key, KeyType.PublicKey);
@@ -213,9 +215,9 @@ class CryptoDemoIT {
         JSONObject decrypted = JSONUtil.parseObj(CRYPTO.decrypt(ciphertext, sm4Key));
         assertThat(decrypted.keySet()).containsExactlyInAnyOrder("crypto", "sign");
         assertThat(decrypted.getJSONArray("crypto").toList(String.class))
-            .isEqualTo(urls.getJSONArray("crypto").toList(String.class));
+            .containsExactly(API + "/echo/*", API + "/user");
         assertThat(decrypted.getJSONArray("sign").toList(String.class))
-            .isEqualTo(urls.getJSONArray("sign").toList(String.class));
+            .containsExactly(API + "/echo/*", API + "/user");
     }
 
     /** 重建 Demo 页面请求实例后，实际 HTTP 调用复用标签页的封装值并解密响应。 */

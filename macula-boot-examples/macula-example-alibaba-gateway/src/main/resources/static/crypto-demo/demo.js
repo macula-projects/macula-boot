@@ -64,7 +64,7 @@
         busy = true;
         ready = false;
         controls();
-        status('connection', '正在获取内置公钥与保护清单…');
+        status('connection', '正在获取公钥并请求加密保护清单…');
         show('public-key', '等待加载');
         show('protect-urls', '等待加载');
         try {
@@ -91,7 +91,7 @@
                 throw new Error('普通接口被保护清单覆盖，请移除该路径的加密和签名规则。');
             }
             ready = true;
-            status('connection', '已就绪 · 公钥、加密及签名清单已加载', 'ok');
+            status('connection', '已就绪 · 已用 SM4 解密保护清单', 'ok');
         } catch (error) {
             status('connection', error.message || '加载失败，请检查网关与静态资源。', 'error');
         } finally {
