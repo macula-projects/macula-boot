@@ -26,6 +26,7 @@ curl --get 'http://127.0.0.1:8000/consumer/api/v1/consumer/plain' --data-urlenco
 ```bash
 node --test macula-boot-examples/macula-example-gateway/src/test/js/crypto-demo.test.cjs
 mvn -pl macula-boot-examples/macula-example-gateway,macula-boot-examples/macula-example-consumer -am verify \
+  '-Dtest=!*' -Dsurefire.failIfNoSpecifiedTests=false \
   -Dit.test=CryptoDemoIT -Dfailsafe.failIfNoSpecifiedTests=false -Dgpg.skip=true
 ```
 
