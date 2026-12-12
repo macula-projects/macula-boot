@@ -55,6 +55,12 @@ public class ConsumerController {
     @Autowired
     private GatewayService gatewayService;
 
+    /** 普通请求对照，直接回显输入。 */
+    @GetMapping("/plain")
+    public String plain(@RequestParam("str") String str) {
+        return "Plain " + str;
+    }
+
     @GetMapping("/echo/{name}")
     public String echo(@RequestParam("str") String str, @PathVariable String name) {
         String hello = provider1Service.echo(str);

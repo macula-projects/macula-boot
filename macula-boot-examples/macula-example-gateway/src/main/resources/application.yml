@@ -65,15 +65,28 @@ spring:
       instrumentation-type: decorate_on_each
 macula:
   gateway:
+    crypto-switch: true
+    force-crypto: true
+    sign-switch: true
+    force-sign: true
+    protect-urls:
+      force-crypto: true
+      # 使用 StripPrefix 之前的网关入口路径。
+      crypto:
+        - /consumer/api/v1/consumer/echo/*
+        - /consumer/api/v1/consumer/user
+      sign:
+        - /consumer/api/v1/consumer/echo/*
+        - /consumer/api/v1/consumer/user
     security:
-      ignore-urls: /consumer/hello2/**,/consumer/api/v1/consumer/echo/**
+      ignore-urls: /consumer/hello2/**,/consumer/api/v1/consumer/echo/**,/consumer/api/v1/consumer/plain,/crypto-demo/**
       only-auth-urls: /api/**, /websocket/**
 
 logging:
   level:
     root: info
     dev.macula.example.gateway: debug
-    dev.macula.boot.starter.cloud.gateway: debug
+    dev.macula.boot.starter.cloud.gateway: info
     org.redisson: info
   file:
     name: ${user.home}/logs/${spring.application.name}/${spring.application.name}.log
