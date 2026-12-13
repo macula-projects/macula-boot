@@ -119,12 +119,12 @@ public class GatewayProperties {
     @Getter
     @Setter
     public static final class Jwt {
-        /** file/classpath 私钥库位置，默认资源仅为兼容用途。 */
-        private String keyStore = "classpath:jwk/jose.jks";
+        /** 显式配置的 file/classpath 私钥库位置。 */
+        private String keyStore;
         /** KeyStore 格式，默认 JKS，也支持 PKCS12。 */
         private String keyStoreType = "JKS";
-        /** 私钥库密码，默认值保留旧部署兼容，生产须覆盖。 */
-        private String keyStorePassword = "felord.cn";
+        /** 私钥库密码，由应用注入。 */
+        private String keyStorePassword;
         /** RSA 私钥条目别名。 */
         private String keyAlias = "jose";
         /** 条目密码；未提供时使用私钥库密码。 */

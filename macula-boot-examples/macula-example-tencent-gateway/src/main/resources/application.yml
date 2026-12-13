@@ -107,6 +107,19 @@ management:
           endpoint: http://127.0.0.1:34318/v1/logs
 
 ---
+# 公开的示例密钥仅用于本地联调。
+spring:
+  config:
+    activate:
+      on-profile: "(local | docker) & !dev & !stg & !pet & !prd"
+
+macula:
+  gateway:
+    jwt:
+      key-store: classpath:jwk/jose.jks
+      key-store-password: felord.cn
+
+---
 # Docker Profile 覆盖容器内 DNS 连接信息，其余沿用 local 默认配置
 spring:
   config:
