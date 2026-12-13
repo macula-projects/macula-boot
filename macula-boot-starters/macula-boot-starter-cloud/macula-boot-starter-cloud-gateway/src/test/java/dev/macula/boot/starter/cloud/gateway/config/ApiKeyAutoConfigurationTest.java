@@ -17,6 +17,7 @@
 
 package dev.macula.boot.starter.cloud.gateway.config;
 
+import com.nimbusds.jose.jwk.source.JWKSource;
 import dev.macula.boot.starter.cloud.gateway.filter.ApiKeyGlobalFilter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerProperties;
@@ -39,6 +40,7 @@ import static org.mockito.Mockito.mock;
 class ApiKeyAutoConfigurationTest {
     private final ReactiveWebApplicationContextRunner runner = new ReactiveWebApplicationContextRunner()
         .withUserConfiguration(GatewayAutoConfiguration.class)
+        .withBean(JWKSource.class, () -> mock(JWKSource.class))
         .withBean("sysRedisTemplate", RedisTemplate.class, () -> mock(RedisTemplate.class))
         .withBean(ServerHttpSecurity.class, ServerHttpSecurity::http)
         .withBean(OAuth2ResourceServerProperties.class, () -> {

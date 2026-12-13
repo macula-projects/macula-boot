@@ -22,8 +22,11 @@ import com.nimbusds.jose.JWSObject;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jose.jwk.JWKMatcher;
 import com.nimbusds.jose.jwk.JWKSelector;
+import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.JWKSource;
+import dev.macula.boot.starter.cloud.gateway.filter.NimbusJwkSetEndpointFilter;
+import dev.macula.boot.starter.cloud.gateway.security.jwt.SigningKeyProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -31,13 +34,17 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import reactor.core.publisher.Mono;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.security.KeyStore;
 import java.security.interfaces.RSAPublicKey;
 
@@ -45,7 +52,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * 验证 JWT 签名材料配置、旧默认兼容以及自定义 Bean 退让。
+ * 验证 JWT 签名材料配置、缺失配置拒绝启动以及自定义 Bean 退让。
  *
  * @author Rain
  * @since 6.1.0
@@ -85,23 +92,41 @@ class JwtConfigurationTest {
         }
     }
 
-    /** 无新增配置时仍使用旧签发密钥，并提示生产替换而不泄漏密码。 */
+    /** 应用没有提供密钥来源时拒绝启动。 */
     @Test
-    void preservesLegacySigningKey(CapturedOutput output) {
+    void requiresExplicitSigningKey() {
         runner.run(context -> {
-            assertThat(context).hasNotFailed().hasSingleBean(JwtEncoder.class).hasSingleBean(JWKSource.class);
-            try {
-                KeyStore store = KeyStore.getInstance("JKS");
-                var password = new GatewayProperties.Jwt().getKeyStorePassword().toCharArray();
-                try (var input = getClass().getResourceAsStream("/jwk/jose.jks")) {
-                    store.load(input, password);
-                }
-                assertSignature(context.getBean(JwtEncoder.class), (RSAPublicKey)store.getCertificate("jose").getPublicKey());
-            } catch (Exception failure) {
-                throw new AssertionError(failure);
-            }
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                "JWT KeyStore 配置不完整，请配置资源、密码和 RSA 私钥别名");
         });
-        assertThat(output.getAll()).contains("公开内置 JWT").doesNotContain(new GatewayProperties.Jwt().getKeyStorePassword());
+        assertThat(getClass().getResource("/jwk/jose.jks")).isNull();
+    }
+
+    /** 自定义提供者无需 KeyStore 配置，并为 JWT 签名和 JWKS 提供同一把密钥。 */
+    @Test
+    void customSigningKeyProviderSuppliesPublicKeyAndSigner() throws Exception {
+        KeyStore store = KeyStore.getInstance("JKS");
+        char[] password = "test-store-password".toCharArray();
+        try (var input = java.nio.file.Files.newInputStream(directory.resolve("JKS"))) {
+            store.load(input, password);
+        }
+        RSAKey key = RSAKey.load(store, "test", password);
+        SigningKeyProvider provider = () -> key;
+        runner.withBean(SigningKeyProvider.class, () -> provider).run(context -> {
+            assertThat(context).hasNotFailed().hasSingleBean(SigningKeyProvider.class);
+            assertThat(context.getBean(SigningKeyProvider.class)).isSameAs(provider);
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/oauth2/jwks"));
+            var endpoint = new NimbusJwkSetEndpointFilter(context.getBean(JWKSource.class));
+            endpoint.filter(exchange, ignored -> Mono.error(
+                new AssertionError("JWKS endpoint did not match"))).block(Duration.ofSeconds(5));
+            String body = exchange.getResponse().getBodyAsString().block(Duration.ofSeconds(5));
+            RSAKey publishedKey = (RSAKey) JWKSet.parse(body).getKeys().get(0);
+            assertThat(publishedKey.isPrivate()).isFalse();
+            assertSignature(context.getBean(JwtEncoder.class), publishedKey.toRSAPublicKey());
+        });
+        runner.withBean(SigningKeyProvider.class, () -> key::toPublicJWK)
+            .run(context -> assertThat(context).hasFailed());
     }
 
     /** 显式外部 KeyStore 同时支持 JKS 和 PKCS12，且不是仅成功加载配置。 */
@@ -123,7 +148,12 @@ class JwtConfigurationTest {
 
     /** 返回显式配置的上下文运行器。 */
     private ApplicationContextRunner configured(String type) {
-        return runner.withPropertyValues("macula.gateway.jwt.key-store=" + directory.resolve(type).toUri(),
+        return withKeyStore(runner, type);
+    }
+
+    /** 设定测试密钥库，不改变调用处的配置注册顺序。 */
+    private ApplicationContextRunner withKeyStore(ApplicationContextRunner contextRunner, String type) {
+        return contextRunner.withPropertyValues("macula.gateway.jwt.key-store=" + directory.resolve(type).toUri(),
             "macula.gateway.jwt.key-store-type=" + type, "macula.gateway.jwt.key-store-password=test-store-password",
             "macula.gateway.jwt.key-alias=test");
     }
@@ -150,7 +180,7 @@ class JwtConfigurationTest {
     @Test
     void backsOffForCustomSigningBeans() {
         JwtEncoder encoder = mock(JwtEncoder.class);
-        runner.withBean("customEncoder", JwtEncoder.class, () -> encoder).run(context -> {
+        configured("JKS").withBean("customEncoder", JwtEncoder.class, () -> encoder).run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(JwtEncoder.class).hasSingleBean(JWKSource.class);
                 assertThat(context.getBean(JwtEncoder.class)).isSameAs(encoder);
             });
@@ -163,7 +193,8 @@ class JwtConfigurationTest {
     /** 自定义编码器依赖框架 source 时必须能启动并实际签名验签。 */
     @Test
     void customEncoderCanReuseFrameworkSource() {
-        new ApplicationContextRunner().withUserConfiguration(CustomEncoderConfiguration.class, JwtConfiguration.class)
+        withKeyStore(new ApplicationContextRunner()
+            .withUserConfiguration(CustomEncoderConfiguration.class, JwtConfiguration.class), "JKS")
             .run(context -> {
                 assertThat(context).hasNotFailed().hasSingleBean(JWKSource.class).hasSingleBean(JwtEncoder.class);
                 var source = context.getBean(JWKSource.class);
