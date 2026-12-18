@@ -197,6 +197,16 @@
             </dependency>
             <dependency>
                 <groupId>dev.macula.boot</groupId>
+                <artifactId>macula-boot-starter-cloud-management</artifactId>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.macula.boot</groupId>
+                <artifactId>macula-boot-starter-cloud-sentinel</artifactId>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.macula.boot</groupId>
                 <artifactId>macula-boot-starter-cloud-alibaba</artifactId>
                 <version>${revision}</version>
             </dependency>

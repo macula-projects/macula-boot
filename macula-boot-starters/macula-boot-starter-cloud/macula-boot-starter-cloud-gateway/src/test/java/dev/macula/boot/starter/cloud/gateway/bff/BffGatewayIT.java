@@ -31,6 +31,8 @@ import cn.hutool.core.util.HexUtil;
 import cn.hutool.crypto.SmUtil;
 import cn.hutool.crypto.asymmetric.KeyType;
 import cn.hutool.crypto.digest.DigestUtil;
+import dev.macula.boot.starter.cloud.gateway.filter.ForwardedHeadersWebFilter;
+import dev.macula.boot.starter.cloud.gateway.filter.ForwardedRequestHeadersFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.redisson.api.RedissonReactiveClient;
@@ -83,11 +85,7 @@ class BffGatewayIT {
     void sameOriginLoginAndProxyAcrossTwoGatewayReplicas() throws Exception {
         String application = "bff-it-" + UUID.randomUUID();
         try (var iam = new BffTestAuthorizationServer(0, "fixture-secret");
-                var first = gateway(iam, application, 0, ORIGIN, "fixture-secret",
-                    "--server.forward-headers-strategy=none", "--macula.gateway.forwarded-headers.enabled=true",
-                    "--spring.cloud.gateway.server.webflux.trusted-proxies=127[.]0[.]0[.]1",
-                    "--macula.gateway.forwarded-headers.public-origins[0]=" + ORIGIN,
-                    "--macula.gateway.forwarded-headers.public-origins[1]=https://api.example.test:8443");
+                var first = gateway(iam, application, 0, ORIGIN, "fixture-secret");
                 var second = gateway(iam, application, 0, ORIGIN, "fixture-secret")) {
             var a = web(first);
             var b = web(second);
@@ -145,7 +143,7 @@ class BffGatewayIT {
             a.get().uri("/oauth2/jwks").header(HttpHeaders.HOST, HOST)
                     .cookie(session.getName(), session.getValue()).exchange().expectStatus().isNotFound();
             a.get().uri(BffTestAuthorizationServer.PLAIN_PATH).header(HttpHeaders.HOST, HOST)
-                    .header("X-Forwarded-For", "192.0.2.55, 203.0.113.5")
+                    .header("X-Forwarded-For", "203.0.113.5")
                     .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", HOST)
                     .header("X-Forwarded-Prefix", "/api")
                     .header("Forwarded", "for=192.0.2.66;host=untrusted.example.test")
@@ -158,7 +156,7 @@ class BffGatewayIT {
                     .jsonPath("$.forwardedPrefix[0]").isEqualTo("/api")
                     .jsonPath("$.forwardedPresent").isEqualTo(false);
             a.get().uri(BffTestAuthorizationServer.PLAIN_PATH).header(HttpHeaders.HOST, "api.example.test:8443")
-                    .header("X-Forwarded-For", "192.0.2.55, 203.0.113.5")
+                    .header("X-Forwarded-For", "203.0.113.5")
                     .header("X-Forwarded-Proto", "https").header("X-Forwarded-Host", "api.example.test:8443")
                     .header("X-Forwarded-Port", "8443")
                     .headers(headers -> headers.setBearerAuth(iam.latestAccessToken()))
@@ -270,7 +268,7 @@ class BffGatewayIT {
             String origin, String secret, String... additionalOptions) {
         String redisPort = System.getenv("MACULA_BFF_REDIS_PORT");
         var options = Stream.of(
-                "--server.port=" + port, "--server.address=127.0.0.1",
+                "--server.port=" + port, "--server.address=127.0.0.1", "--server.forward-headers-strategy=none",
                 "--spring.application.name=" + app, "--spring.cloud.discovery.enabled=false",
                 "--spring.data.redis.port=" + redisPort, "--spring.data.redis.host=127.0.0.1",
                 "--spring.security.oauth2.resourceserver.opaquetoken.client-id=" + BffTestAuthorizationServer.CLIENT,
@@ -304,7 +302,8 @@ class BffGatewayIT {
                 "--spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allowed-methods=*",
                 "--spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allowed-headers=*",
                 "--spring.cloud.gateway.server.webflux.globalcors.cors-configurations.[/**].allow-credentials=true");
-        var context = new SpringApplicationBuilder(Gateway.class).web(WebApplicationType.REACTIVE)
+        var context = new SpringApplicationBuilder(Gateway.class, ForwardedHeadersWebFilter.class,
+                ForwardedRequestHeadersFilter.class).web(WebApplicationType.REACTIVE)
                 .run(Stream.concat(options, Stream.of(additionalOptions)).toArray(String[]::new));
         var redis = (RedisTemplate<String, Object>) context.getBean("sysRedisTemplate");
         for (String rule : List.of(HttpMethod.GET + ":" + API, HttpMethod.POST + ":" + API,

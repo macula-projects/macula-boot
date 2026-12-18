@@ -33,6 +33,8 @@
     <url>https://macula.dev</url>
 
     <modules>
+        <module>macula-boot-starter-cloud-management</module>
+        <module>macula-boot-starter-cloud-sentinel</module>
         <module>macula-boot-starter-cloud-gateway</module>
 
         <module>macula-boot-starter-cloud-alibaba</module>

@@ -19,22 +19,42 @@
 
 | 属性 | 默认值 | 说明 |
 | --- | --- | --- |
-| `springdoc.api-docs.enabled` | `true` | 生成 OpenAPI 文档 |
-| `springdoc.api-docs.path` | `/v3/api-docs` | JSON 文档路径 |
-| `springdoc.swagger-ui.enabled` | `true` | 启用 Swagger UI |
-| `springdoc.swagger-ui.path` | `/swagger-ui.html` | UI 入口路径 |
+| `macula.security.management.enabled` | `false` | 启用独立管理认证及 OpenAPI 管理端点模式 |
+| `springdoc.api-docs.enabled` | 管理模式为 `true` | 可关闭 OpenAPI |
+| `springdoc.swagger-ui.enabled` | `false` | 仅在独立管理端口启用 |
 | `springdoc.packages-to-scan` | 未设置 | 限定扫描包 |
 | `springdoc.paths-to-match` | 未设置 | 限定文档接口路径 |
 
+Springdoc Starter 直接引入 Actuator。服务可通过 Security Starter 或应用自身声明的 `managementSecurityFilterChain` 提供独立管理安全链。未开启管理认证时，历史文档开关即使为 `true` 也不会在业务端口注册映射。管理模式强制使用 Springdoc 原生 `springdoc.use-management-port=true`，生产部署不开放 Swagger UI。管理模式要求独立正数端口和专用凭据，默认使用内网 HTTP。仅向受信服务开放管理端口。需要 HTTPS 时配置 `management.server.ssl.enabled=true` 和证书。
+
 ```yaml
-springdoc:
-  api-docs:
-    enabled: true  # 默认是true，用于开关API文档
-  swagger-ui:
-    enabled: false # 默认是true，用于开关API UI
+management:
+  server:
+    port: 19091
+    ssl:
+      enabled: true
+      key-store: ${MANAGEMENT_KEY_STORE}
+      key-store-password: ${MANAGEMENT_KEY_STORE_PASSWORD}
+  endpoints:
+    web:
+      base-path: /actuator
+      exposure:
+        include: health,openapi
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+macula:
+  security:
+    management:
+      enabled: true
+      username: macula-system
+      password: ${MANAGEMENT_PASSWORD}
 ```
 
-## 核心功能
+默认管理文档路径为 `/actuator/openapi`。设置 `management.server.base-path` 或改变 Actuator web base path 时，同步修改内部消费者和部署探针。容器中将管理端口保留在内部网络，限制源工作负载并保留管理身份认证。调用方信任部署证书的签发链并校验主机名。需继续采集指标时，明确配置 Actuator exposure 和专用监控身份，参见 [Security Starter](../macula-boot-starter-security/README.md)。
+
+本地开发也使用管理端口。如需 Swagger UI，设置 `springdoc.swagger-ui.enabled=true` 并将 `swagger-ui` 加入 `management.endpoints.web.exposure.include`，保留 `openapi`。使用文档账号访问 `/actuator/swagger-ui`。业务端口始终关闭文档。
 
 ### 示例
 
@@ -121,16 +141,14 @@ public class DeptForm {
 }
 ```
 
-### 官方文档
-
-- Swagger UI： http://xxx/context-path/swagger-ui/index.html
-
-- API Docs： http://xxx/context-path/v3/api-docs
-
 ## 依赖引入
 
 ```xml
 <dependencies>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
     <dependency>
         <groupId>org.springdoc</groupId>
         <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>

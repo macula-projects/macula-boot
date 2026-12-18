@@ -46,14 +46,14 @@ Jackson 3 请求反序列化保留基本类型字段接收 `null` 的历史行�
 
 ### 可信反向代理
 
-后端入口仅可由受信反向代理访问时，可启用 Spring Boot 的标准转发头处理。Gateway 负责校验来源并生成 `X-Forwarded-*`：
+仅允许受控代理访问的服务可直接使用 Spring Boot 的标准转发头处理。
 
 ```yaml
 server:
   forward-headers-strategy: framework
 ```
 
-Servlet 业务读取 `request.getRemoteAddr()` 获取客户端地址。外部协议、主机、端口及上下文路径由 Spring 根据标准头解析。各环境在启用前须验证所有可达代理都清理调用方提交的转发头。
+业务通过 `request.getRemoteAddr()` 读取客户端 IP，通过 `request.getServerName()` 读取外部域名。Spring 同时还原协议、端口和上下文路径。入口必须清除外部传入的 `Forwarded` 和 `X-Forwarded-*`，用核实后的客户端地址和公开 URL 重建单组转发头。禁止绕过受控入口直连后端。
 
 ### 全局异常处理
 

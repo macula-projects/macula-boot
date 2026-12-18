@@ -34,6 +34,10 @@
     <dependencies>
         <dependency>
             <groupId>dev.macula.boot</groupId>
+            <artifactId>macula-boot-starter-cloud-sentinel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.macula.boot</groupId>
             <artifactId>macula-boot-starter-cloud-gateway</artifactId>
         </dependency>
 

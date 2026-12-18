@@ -52,6 +52,42 @@ class ForwardedHeadersTest {
 
     private final ForwardedRequestHeadersFilter outbound = new ForwardedRequestHeadersFilter();
 
+    /** 由入口重建的客户端地址和公开域名无需再次登记，保留非默认端口与实际路由裁剪。 */
+    @Test
+    void usesIngressMetadataWithoutPerServiceLists() {
+        var entry = new ForwardedHeadersWebFilter("none",
+            ignored -> new ConnectionPeer(new InetSocketAddress(PEER, 80), "http"));
+        var request = request("/system/health").header(HttpHeaders.HOST, "internal.test")
+            .header("X-Forwarded-For", CLIENT + ", 192.0.2.10").header("X-Forwarded-Host", HOST)
+            .header("X-Forwarded-Proto", "https").header("X-Forwarded-Prefix", "/api");
+        var result = forward(entry, request, "http://system.example/health");
+        assertThat(result.headers().get("X-Forwarded-For")).containsExactly(CLIENT);
+        assertThat(result.headers().get("X-Forwarded-Host")).containsExactly(HOST);
+        assertThat(result.headers().get("X-Forwarded-Proto")).containsExactly("https");
+        assertThat(result.headers().get("X-Forwarded-Port")).containsExactly("8443");
+        assertThat(result.headers().get("X-Forwarded-Prefix")).containsExactly("/api/system");
+        assertThat(result.headers().headerNames()).doesNotContain("Forwarded", "X-Forwarded-Anything");
+        assertThat(result.preserveHost()).isFalse();
+    }
+
+    /** 入口保留原始 Host 时仍能还原域名，非法 IP 与多值 Host 不参与还原。 */
+    @Test
+    void fallsBackOnlyForMissingIngressFields() {
+        var entry = new ForwardedHeadersWebFilter("none",
+            ignored -> new ConnectionPeer(new InetSocketAddress(PEER, 80), "http"));
+        var preserved = request("/health").header(HttpHeaders.HOST, HOST)
+            .header("X-Forwarded-For", "2001:db8::7").header("X-Forwarded-Proto", "https");
+        var headers = forward(entry, preserved, "http://system.example/health").headers();
+        assertThat(headers.get("X-Forwarded-For")).containsExactly("2001:db8::7");
+        assertThat(headers.get("X-Forwarded-Host")).containsExactly(HOST);
+        var invalid = request("/health").header(HttpHeaders.HOST, HOST)
+            .header("X-Forwarded-For", CLIENT + ", invalid").header("X-Forwarded-Host", HOST, HOST);
+        var rejected = forward(entry, invalid, "http://system.example/health").headers();
+        assertThat(rejected.get("X-Forwarded-For")).containsExactly(PEER);
+        assertThat(rejected.getFirst("X-Forwarded-Host")).isNull();
+        assertThatIllegalStateException().isThrownBy(() -> new ForwardedHeadersWebFilter("framework"));
+    }
+
     /** 不可信的直连请求不能借转发字段改变实际来源。 */
     @Test
     void usesPhysicalPeerAndDropsUntrustedForwardedAuthority() {
@@ -110,7 +146,7 @@ class ForwardedHeadersTest {
     @Test
     void fallsBackForAmbiguousChainsAndSupportsIpv6() {
         for (List<String> chain : List.of(List.<String>of(), List.of(CLIENT, "203.0.113.9"), List.of("invalid"),
-                List.of(CLIENT.repeat(200)), List.of("10.0.0.3, 10.0.0.4"))) {
+                List.of(CLIENT + ","), List.of(CLIENT.repeat(200)), List.of("10.0.0.3, 10.0.0.4"))) {
             var request = request("/health").header("X-Forwarded-For", chain.toArray(String[]::new));
             assertThat(forward(PEER, request, "http://system.example/health").headers().get("X-Forwarded-For"))
                 .containsExactly(PEER);

@@ -89,6 +89,14 @@ spring:
 
 `optional:` 仅表示导入可选，不保证注册中心等其他依赖不可用时应用仍可启动；生产环境是否允许缺失配置需明确选择。
 
+### 独立管理端口发现
+
+Alibaba 2025.1.0.0 的 `NacosRegistration` 为同一个业务实例提供原生 `management.port`、`management.address` 和 `management.endpoints.web.base-path`。业务端口继续用于服务发现和负载均衡。部署中使用固定管理端口并显式配置 web base path。带非默认管理前缀的应用需要核对 metadata 与真实路径。当前原生读取 `management.server.servlet.context-path` 填充 `management.context-path`，Spring Boot 4 管理监听器使用 `management.server.base-path`。建议保留空管理前缀。有非默认前缀时可通过部署配置显式申报相同的 `management.context-path` metadata，并验证实际映射。
+
+Macula Cloud System 通过内网 HTTP 读取 OpenAPI，使用注册 IP 和原生 `management.port`，无需额外声明协议。管理凭据由 Secret 分发。消费者应校验目标网段和管理路径，拒绝无效、缺失、随机或等于业务端口的管理端口。
+
+`NacosManagementRegistrationIT` 使用隔离 Nacos 和测试专用分组。仅在本机启动专用测试 Nacos 后设置 `MACULA_TEST_NACOS_ADDRESS=127.0.0.1:<端口>` 运行。测试比较实际监听端口和远端实例 metadata，并清理创建的实例。
+
 ## 核心功能
 
 请参考[官方文档](https://sca.aliyun.com/zh-cn/)
@@ -173,3 +181,8 @@ spring:
 ## 版权说明
 
 - spring-cloud-alibaba：https://github.com/alibaba/spring-cloud-alibaba/blob/2021.x/LICENSE
+
+
+## Sentinel 运行诊断
+
+仅 Alibaba 模式支持。使用独立内网管理端口和监控身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。
