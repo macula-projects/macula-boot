@@ -286,6 +286,8 @@ public class BasePageQuery {
 
 请参考 [Crypto章节](../macula-boot-starter-crypto/README.md)
 
+字段解密拦截器保留查询结果中的 SQL `NULL`。
+
 ## 依赖引入
 
 ```xml

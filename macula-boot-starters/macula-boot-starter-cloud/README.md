@@ -10,6 +10,7 @@ Macula Boot 的云能力聚合模块，面向 Java 17、Spring Boot 4 和 Spring
 
 | 应用角色 | artifactId | 主要能力 / 文档 |
 | --- | --- | --- |
+| 实例配置诊断 | `macula-boot-starter-cloud-management` | [已加载和打包配置的只读脱敏视图](macula-boot-starter-cloud-management/README.md) |
 | Alibaba 业务服务 | `macula-boot-starter-cloud-alibaba` | [Nacos 配置与发现、Sentinel、Feign、灰度](macula-boot-starter-cloud-alibaba/README.md) |
 | Alibaba 网关 | `macula-boot-starter-cloud-alibaba-scg` | 组合共享 Gateway、Nacos、Sentinel Gateway 和灰度模块 |
 | Tencent 业务服务 | `macula-boot-starter-cloud-tencent` | [Polaris 接入与 Feign](macula-boot-starter-cloud-tencent/README.md) |
@@ -61,3 +62,8 @@ Alibaba local 的 Nacos 地址为 `127.0.0.1:${NACOS_SERVER_PORT:38848}`，docke
 ## 版权说明
 
 本模块遵循仓库 [Apache License 2.0](../../LICENSE)；第三方组件许可见各子模块说明。
+
+
+## Sentinel 运行诊断
+
+仅 Alibaba 模式支持。使用独立内网管理端口和监控身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。

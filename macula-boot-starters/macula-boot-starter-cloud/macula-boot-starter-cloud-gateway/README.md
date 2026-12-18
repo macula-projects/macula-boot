@@ -23,6 +23,10 @@
 
 ### 标准转发头
 
+如果应用只接受已由 CLB/Nginx 清理并重建的转发头，可像 Macula Cloud 一样在网关应用显式使用 `@Import({ForwardedHeadersWebFilter.class, ForwardedRequestHeadersFilter.class})`，保持 `server.forward-headers-strategy: none`。入口负责核实客户端 IP 与外部 Host，重写 `X-Forwarded-For`、`X-Forwarded-Host`、`X-Forwarded-Proto` 和必要的端口及前缀。网关取重建链的首个 IP，在 BFF 清理前保存信息，向 HTTP 下游只发布一组标准头。此用法不需要代理 IP 或公开域名名单，必须禁止绕过入口直连。BFF 自身的同源检查仍使用登记的 Origin。
+
+#### 网关自行校验代理的部署
+
 普通 Bearer、匿名 HTTP 路由和 BFF 共用同一套标准转发头。功能默认关闭，关闭时继续使用 Spring Cloud Gateway 的原有过滤行为。启用时 Gateway 必须显式保留底层连接地址。
 
 ```yaml

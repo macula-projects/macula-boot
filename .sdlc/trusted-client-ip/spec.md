@@ -2,6 +2,14 @@
 
 Status: accepted
 
+## 2026-12-18 入口统一处理转发信息
+
+用户确认入口只允许经 CLB/Nginx 访问，由入口清除外部声明并写入实际 IP、域名、协议、端口和必要的路径前缀。IAM、System、Governance 只用 Spring 的 framework。Cloud Gateway 免配代理与公开地址名单，仍保留 none，保护认证用的连接对端，在 BFF 清理前捕获入口值并在 HTTP 出站时重建单组标准头。BFF 登录 Origin、JWT、应用 IP 白名单、WebSocket 与 IAM 本机开发限制维持原规则。其他 Boot 使用者保留原来的显式代理配置行为。下文中重复校验的方案已由本次用户决定取代。
+
+## 2026-12-18 可信代理处理调整（历史）
+
+本轮用户确认 Gateway 和 IAM 共用代理判断逻辑。下文与本轮冲突的旧版约定仅供历史查阅。Gateway 仍按原生 TCP 对端与官方代理正则进行判断，保留 none、BFF、应用白名单、HTTP 出站头及 WebSocket 边界。Commons 提取数字地址链、公开 Origin 和前缀规则。Web Starter 在 framework 模式中使用同一套规则，先核对直连代理 CIDR，再交给 Spring 处理可信信息。网络入口仍须清理外来转发头。
+
 ## Source intent
 
 [已确认的需求](intent.md)要求为普通 API 与 BFF 提供统一的客户端地址。用户澄清由 Gateway 处理并转发标准 `X-Forwarded-*` 头，下游使用 Spring 的 `server.forward-headers-strategy: framework` 读取。
@@ -35,6 +43,8 @@ Gateway 本身保持底层连接地址及既有 IP 白名单、API Key、HMAC、
 - 滚动升级: 先确认所有发往启用后端的 Gateway 实例都会清理外部转发头，再启用 `framework`。降级 Gateway 之前先撤销对应下游来源信任或关闭其转发头适配，blocking
 
 ## Verification strategy
+
+- 本次按相同直连地址、允许列表和多级转发头样例比较 Gateway 解析、Servlet 地址及 IAM 请求快照。非受信入口和空名单忽略转发字段，验证代理配置、自动装配和现有登录链。
 
 - 使用真实 HTTPS 代理、Gateway 和开启 `framework` 的 Tomcat。比较普通 Bearer、匿名和 BFF 业务看到的 `getRemoteAddr()`、scheme、host、port 和路径前缀。
 - 覆盖直连 Gateway、单级和多级可信代理、IPv4 与 IPv6、伪造或重复的 `Forwarded` 和 `X-Forwarded-*`、代理不可验证时的处理，以及 Gateway 没有向上游转发未经处理的值。

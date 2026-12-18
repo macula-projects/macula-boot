@@ -35,9 +35,7 @@ public interface SecurityConstants {
      */
     List<String> DEFAULT_IGNORE_URLS =
             Arrays.asList(
-                    "/actuator/**", "/favicon*", "/webjars/**", "/doc.html", "/swagger-ui/**",
-                    "/swagger-resources/**", "/v2/api-docs", "/v3/api-docs", "/h2", "/h2-console", "/h2/**",
-                    "/h2-console/**", "/css/**", "/js/**", "/fonts/**",
+                    "/favicon*", "/webjars/**", "/css/**", "/js/**", "/fonts/**",
                     "/images/**", "/static/**"
             );
 
@@ -95,7 +93,7 @@ public interface SecurityConstants {
      * 系统默认密码
      */
     String DEFAULT_USER_PASSWORD = "123456";
-    
+
     /**
      * 超级管理员角色编码
      */

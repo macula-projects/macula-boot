@@ -33,6 +33,8 @@ import dev.macula.boot.security.AccessRuleUtils;
 import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
 import io.netty.channel.Channel;
 import io.netty.handler.ssl.SslHandler;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.headers.TrustedProxies;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpHeaders;
@@ -64,9 +66,37 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
     private static final int MAX_HOPS = 20;
     private static final Pattern PATH_SEGMENT = Pattern.compile("[A-Za-z0-9._~-]+");
 
+    private final boolean ingress;
     private final TrustedProxies trustedProxies;
     private final Set<Origin> publicOrigins;
     private final Function<ServerHttpRequest, ConnectionPeer> connectionPeer;
+
+    /**
+     * 由应用显式导入，约定 CLB/Nginx 已清理外部转发头且不存在绕过入口的访问路径。
+     * 自动配置路径继续遵守原有代理名单，不能由空名单推断入口已经隔离。
+     *
+     * @param strategy 保留底层连接语义的服务器转发策略
+     */
+    @Autowired
+    public ForwardedHeadersWebFilter(@Value("${server.forward-headers-strategy:}") String strategy) {
+        this(strategy, ForwardedHeadersWebFilter::nativePeer);
+    }
+
+    /** 已清理的入口只传递客户端信息，测试可提供实际连接以验证回退。 */
+    ForwardedHeadersWebFilter(String strategy, Function<ServerHttpRequest, ConnectionPeer> connectionPeer) {
+        requireRawConnection(strategy);
+        this.ingress = true;
+        this.trustedProxies = address -> false;
+        this.publicOrigins = Set.of();
+        this.connectionPeer = connectionPeer;
+    }
+
+    /** 两种装配方式均保留 Gateway 的原始连接，认证白名单不能受代理头影响。 */
+    private static void requireRawConnection(String strategy) {
+        if (!"none".equalsIgnoreCase(strategy)) {
+            throw new IllegalStateException("启用 Gateway 标准转发头时须显式设置 server.forward-headers-strategy=none");
+        }
+    }
 
     /**
      * 校验代理范围和公开 Origin。启用时服务器必须保留实际连接对端。
@@ -106,9 +136,8 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
     /** 测试可提供独立的连接读取器以验证代理信任边界。 */
     ForwardedHeadersWebFilter(GatewayProperties.ForwardedHeaders properties, String trustedProxyPattern,
             String strategy, Function<ServerHttpRequest, ConnectionPeer> connectionPeer, Collection<String> bffOrigins) {
-        if (!"none".equalsIgnoreCase(strategy)) {
-            throw new IllegalStateException("启用 Gateway 标准转发头时须显式设置 server.forward-headers-strategy=none");
-        }
+        requireRawConnection(strategy);
+        this.ingress = false;
         trustedProxies = StringUtils.hasText(trustedProxyPattern)
             ? TrustedProxies.from(trustedProxyPattern) : address -> false;
         var origins = new HashSet<Origin>();
@@ -132,17 +161,17 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
         var connection = connectionPeer.apply(request);
         var peer = connection == null ? null : connection.address().getAddress();
         String peerAddress = peer == null ? null : peer.getHostAddress().split("%", 2)[0];
-        boolean trusted = peerAddress != null && trustedProxies.isTrusted(peerAddress);
+        boolean trusted = peerAddress != null && (ingress || trustedProxies.isTrusted(peerAddress));
         String client = trusted ? clientAddress(headers, peerAddress) : peerAddress;
         String outer = trusted ? single(headers, PREFIX) : null;
-        var origin = trusted ? forwardedOrigin(headers) : directOrigin(connection, headers);
+        var origin = trusted ? forwardedOrigin(headers, connection.scheme()) : directOrigin(connection, headers);
         var metadata = new Metadata(client, origin,
             safePath(outer) && !outer.endsWith("/") ? outer : null, request.getURI().getRawPath());
         exchange.getAttributes().put(METADATA_ATTRIBUTE, metadata);
         return chain.filter(exchange);
     }
 
-    /** 从右向左核对连续的可信代理，在首个不可信的数字地址停止。 */
+    /** 隔离入口使用重建后的首个客户端地址。配置了代理链的应用仍从右向左逐跳验证。 */
     private String clientAddress(HttpHeaders headers, String peer) {
         String forwarded = single(headers, FOR);
         if (forwarded == null || forwarded.length() > MAX_CHAIN_LENGTH) {
@@ -153,6 +182,13 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
             return peer;
         }
         try {
+            if (ingress) {
+                // 入口必须覆盖外部 XFF。仅在入口已确认客户端地址后才允许其他受控代理追加节点。
+                for (String hop : hops) {
+                    AccessRuleUtils.parseIpLiteral(hop.trim());
+                }
+                return hops[0].trim();
+            }
             for (int index = hops.length - 1; index >= 0; index--) {
                 String candidate = hops[index].trim();
                 // 正则只用于匹配已通过严格数字地址校验的代理节点。
@@ -167,10 +203,10 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
         return peer;
     }
 
-    /** 只有单值、格式一致且进入公开 Origin 白名单的 authority 可以参与下游 URL 生成。 */
-    private Origin forwardedOrigin(HttpHeaders headers) {
-        String scheme = single(headers, PROTO);
-        String authority = single(headers, HOST);
+    /** 入口可直接保留公开 Host。重复或冲突的字段不能按缺省字段处理。 */
+    private Origin forwardedOrigin(HttpHeaders headers, String directScheme) {
+        String scheme = ingress && !headers.containsHeader(PROTO) ? directScheme : single(headers, PROTO);
+        String authority = single(headers, ingress && !headers.containsHeader(HOST) ? HttpHeaders.HOST : HOST);
         String port = single(headers, PORT);
         if (scheme == null || authority == null || headers.containsHeader(PORT) && port == null) {
             return null;
@@ -183,11 +219,11 @@ public class ForwardedHeadersWebFilter implements WebFilter, Ordered {
         return connection == null ? null : allowedOrigin(connection.scheme(), single(headers, HttpHeaders.HOST), null);
     }
 
-    /** 格式合法且完整匹配公开 Origin 时才发布。 */
+    /** 验证 HTTP(S) 地址格式，名单模式下还须匹配登记的公开 Origin。 */
     private Origin allowedOrigin(String scheme, String authority, String port) {
         try {
             var origin = parseOrigin(scheme, authority, port);
-            return publicOrigins.contains(origin) ? origin : null;
+            return ingress || publicOrigins.contains(origin) ? origin : null;
         } catch (IllegalArgumentException ignored) {
             return null;
         }
