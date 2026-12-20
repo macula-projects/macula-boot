@@ -89,6 +89,16 @@ spring:
 
 `optional:` 仅表示导入可选，不保证注册中心等其他依赖不可用时应用仍可启动；生产环境是否允许缺失配置需明确选择。
 
+### OpenFeign 下游调用
+
+使用本 Starter 时，在调用方显式配置 `spring.cloud.sentinel.enabled=true`，即可默认启用 Alibaba 的 OpenFeign 适配器。未配置或关闭总开关时，Starter 保持应用原有的 Feign 行为。
+
+如需只关闭 Feign 适配，设置 `feign.sentinel.enabled=false`。应用显式设置的 `feign.sentinel.enabled` 和自定义 `Feign.Builder` 优先。开关在启动时生效。
+
+内部 Feign 继续使用官方适配器。固定站点使用 [第三方 Feign 配置](../../macula-boot-starter-feign/README.md#固定站点的第三方-feign-接口)，按 `http.<供应商>.<操作>` 统计。第三方请求独立于内部 JWT 和灰度头。动态目标的 RestClient、JDK 和 Apache 5 适配见 [HTTP 调用保护](../macula-boot-starter-cloud-alibaba-sentinel/README.md#http)。
+
+调用方首次发起请求后，Sentinel 才会记录对应的出站资源。资源命名和示例见 [Sentinel 客户端支持](Sentinel.md#客户端支持)。
+
 ### 独立管理端口发现
 
 Alibaba 2025.1.0.0 的 `NacosRegistration` 为同一个业务实例提供原生 `management.port`、`management.address` 和 `management.endpoints.web.base-path`。业务端口继续用于服务发现和负载均衡。部署中使用固定管理端口并显式配置 web base path。带非默认管理前缀的应用需要核对 metadata 与真实路径。当前原生读取 `management.server.servlet.context-path` 填充 `management.context-path`，Spring Boot 4 管理监听器使用 `management.server.base-path`。建议保留空管理前缀。有非默认前缀时可通过部署配置显式申报相同的 `management.context-path` metadata，并验证实际映射。

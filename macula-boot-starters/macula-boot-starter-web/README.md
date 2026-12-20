@@ -44,6 +44,16 @@ Jackson 3 请求反序列化保留基本类型字段接收 `null` 的历史行�
 
 升级自定义扩展时，将 `AbstractReadWriteJackson2HttpMessageConverter`、`MappingApiJackson2HttpMessageConverter` 分别替换为去掉名称中 `2` 的新类。Jackson API 使用 `tools.jackson.*`；共享注解仍使用 `com.fasterxml.jackson.annotation.*`。
 
+### RestClient 小型回执
+
+短信投递和服务回调等只返回小型回执的客户端，可在专用 Builder 上最后添加 `dev.macula.boot.starter.web.interceptor.BoundedResponseInterceptor`。下例最多接收 64 KiB，超限即关闭响应流。请求工厂仍需单独设置连接和读取超时。如果接入 Sentinel，先安装其 RestClient 拦截器，使断流和超限计入同一次调用。该限制仅作用于显式装配的客户端。
+
+```java
+var client = RestClient.builder().requestFactory(factory)
+    .requestInterceptor(new BoundedResponseInterceptor(64 * 1024))
+    .build();
+```
+
 ### 可信反向代理
 
 仅允许受控代理访问的服务可直接使用 Spring Boot 的标准转发头处理。

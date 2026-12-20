@@ -141,7 +141,8 @@ public class ManagementSecurityAutoConfiguration {
         var documents = environment.getProperty("springdoc.swagger-ui.enabled", Boolean.class, false)
             ? EndpointRequest.to(OPENAPI, "swagger-ui") : EndpointRequest.to(OPENAPI);
         var health = EndpointRequest.to(HEALTH);
-        var monitoring = EndpointRequest.to("prometheus", "metrics", "logfile", "threaddump", "env", "sentinelruntime", "applicationconfig");
+        var monitoring = EndpointRequest.to("prometheus", "metrics", "logfile", "threaddump", "env",
+            "sentinelruntime", "applicationconfig", "dependencies");
         return http
             // 使用容器实际监听端口，不信任 Host 或代理头。
             .securityMatcher(request -> request.getLocalPort() == port)

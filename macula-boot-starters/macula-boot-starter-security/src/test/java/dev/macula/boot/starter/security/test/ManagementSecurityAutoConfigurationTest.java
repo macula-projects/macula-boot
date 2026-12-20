@@ -111,4 +111,11 @@ class ManagementSecurityAutoConfigurationTest {
             assertThat(sanitizer.sanitize(data, true)).isNotEqualTo(uri);
         }
     }
+
+    /** 仅列出依赖端点不会隐式打开管理服务。 */
+    @Test
+    void dependenciesDoNotExposeAnUnauthenticatedManagementPort() {
+        contextRunner.withPropertyValues("management.endpoints.web.exposure.include=dependencies")
+            .run(context -> assertThat(context).doesNotHaveBean("managementSecurityFilterChain"));
+    }
 }
