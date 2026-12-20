@@ -1,0 +1,28 @@
+# Plan
+
+两仓 REVIEW.md 均未另行指定 Stage 3 审查器。未找到 codex-plan-review，按 sdlc-build 回退至只读 sdlc-reviewer。仅评审计划，预算最多三轮，第 2 轮起只查增量。两仓采用同一份计划。下列版本为 plan.md 的 Git blob 标识。
+
+## 第 1 轮
+
+版本 `b6867769afc18db654ba00c9c381f5af4a8f21db`。实际执行 1 轮，重复抑制 0 项。
+
+- .sdlc/service-dependency-monitoring/plan.md:117 — Important — B56.50 的 urlPerm_unique 对方法和路径全局唯一，按租户复制会冲突或错配授权 — 仅由同租户的有效来源派生，已有冲突不借用、不覆盖，增加占用、缺来源与幂等验证。
+- .sdlc/service-dependency-monitoring/plan.md:53 — Minor — 新增 V56.51 后两项集成测试仍假设只执行或登记 56.50 — 纳入 SystemIamSchemaAlignmentIT 和 AccountSourceMigrationIT，区分基线夹具与完整升级，同步运维次序。
+- .sdlc/service-dependency-monitoring/plan.md:127 — Minor — 回退撤回映射并保留成功历史会导致再升级时不再生成映射 — 按迁移差异留底，核对来源后幂等恢复，覆盖授权缓存刷新与实际访问。
+- .sdlc/service-dependency-monitoring/plan.md:132 — Minor — GatewayManagementIT 仅模拟过滤链，端点未曝光时仍可能通过 — 保留原用例并增加真实双端口 HTTP 验证，检查响应内容和身份边界。
+
+四项已在 `36ada04eaf998a826d1e402ca91062a72d6d42f1` 的文件清单、顺序、风险和验证中修订。
+
+## 第 2 轮
+
+版本 `36ada04eaf998a826d1e402ca91062a72d6d42f1`。仅复核首轮增量，重复抑制 0 项。
+
+- .sdlc/service-dependency-monitoring/plan.md:119 — Important — SysPermissionMapper.xml 从 sys_role_permission 读取实际角色，若只新增接口与菜单的关系，普通用户仍可能收到 403 — 仅对新增接口分方法继承同租户有效来源角色，按授权差异回退与恢复，并用非 ROOT 身份验证。
+
+已核对 System 的 listPermRoles 和 Gateway 的反向角色判断。版本 `6cade1186505693aa49b959ccfd42ab9e48874fc` 按接口来源分别迁移数据，明确回退、恢复和撤权验证。保留网关统一鉴权，不指定具体角色或权限码。
+
+## 第 3 轮
+
+版本 `6cade1186505693aa49b959ccfd42ab9e48874fc`。只复核新增角色关联、回退恢复和非 ROOT 身份验证三处增量。重复抑制 0 项。No findings.
+
+累计三轮，已达评审上限，停止评审。前两轮发现 2 项 Important 和 3 项 Minor，均纳入计划。迁移方式已改为按同租户来源接口分别继承读写关联，并保留存量授权。该结论仅针对计划，不代表代码已实施、测试已通过或工程师已批准。
