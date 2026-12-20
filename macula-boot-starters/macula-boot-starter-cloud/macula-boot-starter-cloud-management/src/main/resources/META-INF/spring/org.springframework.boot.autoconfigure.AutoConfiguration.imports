@@ -1,1 +1,2 @@
 dev.macula.boot.starter.cloud.management.ApplicationConfigAutoConfiguration
+dev.macula.boot.starter.cloud.management.DependencyAutoConfiguration

@@ -10,6 +10,12 @@ macula-cloud-sentinel基于官方的sentinel-dashboard并引入nacos作为数据
 
 ## 客户端使用
 
+### 框架接入
+
+显式配置 `spring.cloud.sentinel.enabled=true` 后可以选择保护业务出站请求。OpenFeign 保留 `feign.sentinel.enabled` 的显式取值和应用自定义 Builder。RestTemplate 沿用官方 `@SentinelRestTemplate`。RestClient、JDK HttpClient 和 Apache HttpClient 5 使用固定业务操作名，避免对同一个请求的底层传输再次计数。
+
+[Alibaba Sentinel 适配器说明](../macula-boot-starter-cloud-alibaba-sentinel/README.md#业务调用保护)列出了 Apache 4.x、gRPC、Dubbo 3、RocketMQ、Reactor 的可选依赖、接入示例和禁用方式。Dubbo 官方 SPI 由应用显式选用。管理端点保持只读。
+
 ### 使用配置
 
 macula平台默认基于nacos数据源承接Sentinel的动态配置
@@ -18,6 +24,8 @@ macula平台默认基于nacos数据源承接Sentinel的动态配置
 spring:
   cloud:
     sentinel:
+      # 显式启用后，Macula Alibaba Starter 默认接入 OpenFeign
+      enabled: true
       #启动后马上初始化，而不是等有流量有再初始化。否则会提示：Runtime port not initialized, won't send heartbeat
       eager: true
       transport:
@@ -117,8 +125,11 @@ Spring Cloud Alibaba 提供的 Sentinel 有关 Starter 提供了对 Spring Cloud
 
 ##### OpenFeign（熔断）
 
-spring-cloud-starter-alibaba-sentinel 适配了 [OpenFeign](https://github.com/OpenFeign/feign) 组件。如果想使用，除了引入必要的
-Starter 依赖外还需要在配置文件打开 sentinel 对 feign 的支持：==feign.sentinel.enabled=true==。
+使用 `macula-boot-starter-cloud-alibaba` 时，调用方启动时显式设置 `spring.cloud.sentinel.enabled=true`，Starter 会为 [OpenFeign](https://github.com/OpenFeign/feign) 提供默认值 `feign.sentinel.enabled=true`，由 Spring Cloud Alibaba 装配适配器。
+
+- 未设置总开关或设置为 `false` 时，Starter 不补充 Feign 开关。
+- 显式设置的 `feign.sentinel.enabled` 优先。若要保留服务端防护并关闭 Feign 适配，设置 `feign.sentinel.enabled=false`。
+- 应用自定义的 `Feign.Builder` 会保留。该 Builder 是否采集调用取决于自身实现。
 
 这是一个 FeignClient 的简单使用示例：
 
@@ -145,9 +156,13 @@ class EchoServiceFallback implements EchoService {
 }
 ```
 
-NOTE: Feign 对应的接口中的资源名策略定义：httpmethod:protocol://requesturl。@FeignClient 注解中的所有属性，Sentinel 都做了兼容。
+调用方首次执行 `EchoService.echo` 后，Sentinel 会记录出站资源 `GET:http://service-provider/echo/{str}`。不同的 `str` 值共用这条资源。声明接口本身不会产生调用指标，启用适配也不会自动创建限流或熔断规则。
 
-EchoService 接口中方法 echo 对应的资源名为 GET:http://service-provider/echo/{str}。
+##### 外部 Feign 和独立 HTTP 客户端
+
+对固定厂商站点使用 `@FeignClient(configuration = ExternalFeignConfiguration.class, ...)`，按域名拆分，显式注册接口。方法标记 `@ExternalOperation("stock.read")` 后，原有 `http.stock.read` 规则继续生效。多个调用变体可以共用一个操作名。模板编码、传输和解码共用一次保护，底层 HTTP 客户端无需重复包装。监控只记录操作名。未调用的声明没有实时指标。
+
+应用显式关闭 Feign 保护时仍使用独立客户端，保留请求头隔离、重定向限制、超时与错误脱敏。需要动态目标时，在装配专用客户端时接入 [HTTP 适配器](../macula-boot-starter-cloud-alibaba-sentinel/README.md#http)，避免影响 Nacos 或其他 SDK 的连接。
 
 ##### RestTemplate（熔断）
 

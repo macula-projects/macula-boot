@@ -13,6 +13,7 @@ Macula Boot 的云能力聚合模块，面向 Java 17、Spring Boot 4 和 Spring
 | 实例配置诊断 | `macula-boot-starter-cloud-management` | [已加载和打包配置的只读脱敏视图](macula-boot-starter-cloud-management/README.md) |
 | Alibaba 业务服务 | `macula-boot-starter-cloud-alibaba` | [Nacos 配置与发现、Sentinel、Feign、灰度](macula-boot-starter-cloud-alibaba/README.md) |
 | Alibaba 网关 | `macula-boot-starter-cloud-alibaba-scg` | 组合共享 Gateway、Nacos、Sentinel Gateway 和灰度模块 |
+| Alibaba 流量防护 | `macula-boot-starter-cloud-alibaba-sentinel` | [Sentinel 运行状态与资源识别](macula-boot-starter-cloud-alibaba-sentinel/README.md)，由 Alibaba 业务服务和网关传递引入 |
 | Tencent 业务服务 | `macula-boot-starter-cloud-tencent` | [Polaris 接入与 Feign](macula-boot-starter-cloud-tencent/README.md) |
 | Tencent 网关 | `macula-boot-starter-cloud-tencent-scg` | 组合共享 Gateway 与 Tencent 云组件 |
 | 共享网关基础 | `macula-boot-starter-cloud-gateway` | [WebFlux 路由、认证鉴权、签名与加解密](macula-boot-starter-cloud-gateway/README.md) |

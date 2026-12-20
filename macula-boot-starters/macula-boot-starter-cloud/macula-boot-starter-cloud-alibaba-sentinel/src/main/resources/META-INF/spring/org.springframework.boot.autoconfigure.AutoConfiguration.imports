@@ -1,0 +1,2 @@
+dev.macula.boot.starter.cloud.alibaba.sentinel.SentinelManagementAutoConfiguration
+dev.macula.boot.starter.cloud.alibaba.sentinel.SentinelAdapterAutoConfiguration

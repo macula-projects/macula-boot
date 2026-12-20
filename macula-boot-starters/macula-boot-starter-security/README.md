@@ -14,7 +14,7 @@ Servlet 应用存在 Actuator 并显式设置 `macula.security.management.enable
 | 配置键 | 用途 |
 | --- | --- |
 | `macula.security.management.username` / `password` | 仅可 GET OpenAPI 和显式启用并暴露的 Swagger UI |
-| `macula.security.management.monitor-username` / `monitor-password` | 可选监控凭据，可 GET 已公开的 health、prometheus、metrics、logfile、threaddump、env |
+| `macula.security.management.monitor-username` / `monitor-password` | 可选监控凭据，可 GET 已公开的 health、prometheus、metrics、logfile、threaddump、env、dependencies |
 | `macula.security.management.anonymous-health` | 默认关闭。仅在管理网络限制访问来源时启用健康探针 |
 
 管理端点默认拒绝未授权请求。所有管理健康端点及其分组必须隐藏详情和组件，只返回状态。请按部署需要显式配置 Actuator exposure。独立管理端口、证书及各服务凭据应从应用部署配置和 Secret 提供。凭据变化后重启服务以重新装配专用认证器。

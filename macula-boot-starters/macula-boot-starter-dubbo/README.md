@@ -45,6 +45,14 @@
 </dependencies>
 ```
 
+## Sentinel
+
+仅在希望启用 Alibaba Sentinel 的 Dubbo 3 应用中显式添加 `com.alibaba.csp:sentinel-apache-dubbo3-adapter`，版本由 Macula Boot 父 POM 管理。Dubbo 通过 SPI 加载官方 Provider 和 Consumer 过滤器。引入依赖即可能自动激活，Spring 的 `spring.cloud.sentinel.enabled` 不负责禁用该 SPI。通用 Dubbo Starter 不传递该依赖。
+
+若需区分同 JVM 中的提供端与调用端，在启动前设置 JVM 参数 `-Dcsp.sentinel.dubbo.resource.use.prefix=true`。默认前缀分别为 `dubbo:provider:`、`dubbo:consumer:`，方法名包含参数类型以区分重载。已有无前缀规则不会迁移，切换前需先核对规则。无可靠方向证据时，治理目录不开放编辑。
+
+可用 Dubbo 的过滤器排除语法关闭单侧保护。Provider 排除 `-sentinel.dubbo.provider.filter`，Consumer 排除 `-sentinel.dubbo.consumer.filter`。详情见 [Alibaba Sentinel 接入](../macula-boot-starter-cloud/macula-boot-starter-cloud-alibaba-sentinel/README.md)。
+
 ## 版权说明
 
 - dubbo：https://github.com/apache/dubbo/blob/3.2/LICENSE
