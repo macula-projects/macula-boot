@@ -220,6 +220,8 @@ public interface StockApi {
 
 默认连接和读取超时分别为 5000 和 8000 毫秒。按方法设置 `connectMillis`、`readMillis`、`deadlineMillis` 和 `maxBytes`。后两项默认为零，分别表示不另设总时限和成功响应大小上限。失败仅返回 `ExternalFeignException` 的分类或 `ExternalFeignException.Status` 的 HTTP 状态。默认不返回厂商正文。应用可提供 `ExternalFeignException.Diagnostics` 提取白名单内的数值错误码和权限，禁止传回原文或凭据。
 
+请求体支持原始字符串、字节数组、Map 表单和 JSON。DTO 与集合仅按 JSON 编码，避免调试日志输出字段值。错误正文超出读取上限时舍弃诊断信息，保留 HTTP 状态。
+
 可选的 `ExternalFeignConfiguration.Protection` 在每次调用时只接收固定操作名和一个执行回调，覆盖编码、网络传输及解码。未接入治理时仍使用同样的客户端隔离。
 
 ### 使用服务发现的内部接口

@@ -28,11 +28,16 @@ import feign.Target;
 import feign.codec.Encoder;
 import okhttp3.OkHttpClient;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.cloud.openfeign.clientconfig.FeignClientConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Scope;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -47,6 +52,18 @@ import java.util.Map;
  * @since 6.1.0
  */
 public class ExternalFeignConfiguration {
+    private final ObjectMapper json;
+
+    /** 供脱离 Spring 的独立客户端使用默认 JSON 映射。 */
+    public ExternalFeignConfiguration() {
+        this.json = JsonMapper.builder().build();
+    }
+
+    /** 优先沿用应用的 JSON 定制，未指定唯一映射器时使用默认映射。 */
+    @Autowired
+    public ExternalFeignConfiguration(ObjectProvider<ObjectMapper> mappers) {
+        this.json = mappers.getIfUnique(() -> JsonMapper.builder().build());
+    }
 
     /**
      * 固定操作的可选保护策略，不依赖具体治理平台。
@@ -106,13 +123,15 @@ public class ExternalFeignConfiguration {
     }
 
     /**
-     * SpringEncoder 在 DEBUG 下会调用请求体的 toString。厂商 JSON 和表单仍由原编码器处理，
-     * 只隐藏日志中的 Map 文本。原始字符串直接作为 UTF-8 正文传输。
+     * SpringEncoder 在 DEBUG 下会调用请求体的 toString。Map 保留表单兼容并隐藏日志文本，
+     * JSON 对象与集合直接序列化，避免授权码或密钥经对象的 toString 写入日志。
      */
     private Encoder externalEncoder(Encoder encoder) {
         return (body, type, template) -> {
             if (body instanceof String text) {
                 template.body(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+            } else if (body instanceof byte[] bytes) {
+                template.body(bytes, null);
             } else if (body instanceof Map<?, ?> fields) {
                 encoder.encode(new LinkedHashMap<Object, Object>(fields) {
                     /** 避免把授权码、密钥写入 SpringEncoder 调试日志。 */
@@ -122,7 +141,16 @@ public class ExternalFeignConfiguration {
                     }
                 }, type, template);
             } else {
-                encoder.encode(body, type, template);
+                var contentTypes = template.headers().get(HttpHeaders.CONTENT_TYPE);
+                if (contentTypes == null || contentTypes.isEmpty()) {
+                    template.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
+                } else {
+                    var media = MediaType.parseMediaType(contentTypes.iterator().next());
+                    if (!MediaType.APPLICATION_JSON.includes(media) && !"json".equals(media.getSubtypeSuffix())) {
+                        throw new ExternalFeignException(ExternalFeignException.Reason.REJECTED);
+                    }
+                }
+                template.body(json.writeValueAsBytes(body), StandardCharsets.UTF_8);
             }
         };
     }

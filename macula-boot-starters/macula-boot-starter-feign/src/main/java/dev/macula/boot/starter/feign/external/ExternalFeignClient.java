@@ -81,7 +81,7 @@ public final class ExternalFeignClient implements Client {
             if (!success && (limit == 0 || limit > MAX_ERROR_BYTES)) {
                 limit = MAX_ERROR_BYTES;
             }
-            byte[] bytes = read(response, limit);
+            byte[] bytes = read(response, limit, success);
             if (!success) {
                 throw new ExternalFeignException.Status(response.status(), project(operation.value(), bytes));
             }
@@ -123,8 +123,8 @@ public final class ExternalFeignClient implements Client {
         return new feign.okhttp.OkHttpClient(dedicated);
     }
 
-    /** 在调用预算内完成读取和释放，限定长度时额外读取一个字节判断超限。 */
-    private byte[] read(Response response, int limit) throws IOException {
+    /** 多读一个字节判断超限。失败正文过大时舍弃诊断，保留原状态供调用方及熔断器分类。 */
+    private byte[] read(Response response, int limit, boolean success) throws IOException {
         if (response.body() == null) {
             return new byte[0];
         }
@@ -134,6 +134,9 @@ public final class ExternalFeignClient implements Client {
         }
         byte[] bytes = stream.readNBytes(limit + 1);
         if (bytes.length > limit) {
+            if (!success) {
+                throw new ExternalFeignException.Status(response.status(), "");
+            }
             throw new ExternalFeignException(Reason.TOO_LARGE);
         }
         return bytes;

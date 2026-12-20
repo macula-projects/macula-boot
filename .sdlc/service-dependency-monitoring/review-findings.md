@@ -63,3 +63,7 @@
 版本 `a548b3b5767adfb5ec82387e46eb6cd3eea5be79`。复核旧版 Token 索引的改动及验证内容，重复抑制 0 项。No findings.
 
 本次两轮，第一轮的问题已在计划中处理。
+
+## Code · 2026-12-20
+
+本次管理端采集与第三方调用一同审查。[联合审查记录](../service-governance/application-governance/review-findings.md) 包含 SQL 子查询、行值、长度条件和 Redis 索引四类回归覆盖。三轮已完成，所有已确认问题均已修复。

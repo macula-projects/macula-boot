@@ -102,13 +102,18 @@ class SentinelExternalFeignIT {
                     requests.clear();
                     assertThat(app.getBean(Internal.class).call()).isEqualTo("fixture-response-secret");
                     var api = app.getBean(Supplier.class);
+                    var payload = new Credentials("fixture-dto-secret");
+                    assertThat(api.dto(payload)).isEqualTo("fixture-response-secret");
+                    assertThat(api.batch(List.of(payload))).isEqualTo("fixture-response-secret");
                     for (var failure : List.of(catchThrowable(() -> api.get("fixture-query-secret")),
                         catchThrowable(() -> api.token("Bearer fixture-token-secret", Map.of("code", "fixture-code-secret"))),
                         catchThrowable(api::redirect), catchThrowable(api::timeout), catchThrowable(api::invalid))) {
                         assertThat(failure).isInstanceOf(ExternalFeignException.Status.class).hasNoCause()
                             .hasMessage("HTTP").hasNoSuppressedExceptions();
                     }
-                    assertThat(requests).containsExactly("/200|Bearer internal|gray|", "/503|null|null|",
+                    assertThat(requests).containsExactly("/200|Bearer internal|gray|",
+                        "/200|null|null|{\"password\":\"fixture-dto-secret\"}",
+                        "/200|null|null|[{\"password\":\"fixture-dto-secret\"}]", "/503|null|null|",
                         "/503|Bearer fixture-token-secret|null|{\"code\":\"fixture-code-secret\"}", "/302|null|null|",
                         "/408|null|null|", "/400|null|null|");
                     String tags = app.getBean(SimpleMeterRegistry.class).getMeters().stream()
@@ -123,7 +128,7 @@ class SentinelExternalFeignIT {
                         FlowRuleManager.loadRules(List.of(new FlowRule(RESOURCE).setCount(0)));
                         var failure = catchThrowable(() -> api.token("Bearer fixture-token-secret", Map.of("code", "fixture-code-secret")));
                         assertThat(failure).isInstanceOf(ExternalFeignException.class).hasMessage("REJECTED");
-                        assertThat(requests).hasSize(6);
+                        assertThat(requests).hasSize(8);
                     } else {
                         assertThat(node).isNull();
                     }
@@ -132,11 +137,19 @@ class SentinelExternalFeignIT {
                 }
             }
             assertThat(output.getAll()).doesNotContain("fixture-query-secret", "fixture-token-secret",
-                "fixture-code-secret", "fixture-response-secret");
+                "fixture-code-secret", "fixture-response-secret", "fixture-dto-secret");
         } finally {
             FlowRuleManager.loadRules(saved);
             server.stop(0);
         }
+    }
+
+    /**
+     * 自动生成的 toString 包含字段值，调试日志不应调用它。
+     *
+     * @since 6.1.0
+     */
+    record Credentials(String password) {
     }
 
     /**
@@ -206,9 +219,19 @@ class SentinelExternalFeignIT {
     @FeignClient(name = "fixture-supplier", url = "https://supplier.invalid",
         configuration = {Loopback.class, ExternalFeignConfiguration.class})
     interface Supplier {
-        /** 验证 GET 的重试抑制。 */
+        /** 验证 JSON 对象保留实际正文。 */
+        @PostMapping(value = "/200", consumes = "application/json")
+        @ExternalOperation("fixture.dto")
+        String dto(@RequestBody Credentials payload);
+
+        /** 集合不能通过元素的 toString 暴露请求字段。 */
+        @PostMapping(value = "/200", consumes = "application/json")
+        @ExternalOperation("fixture.batch")
+        String batch(@RequestBody List<Credentials> payload);
+
+        /** 5xx 响应正文超限时仍按原状态计数，不重发。 */
         @GetMapping("/503")
-        @ExternalOperation("fixture.read")
+        @ExternalOperation(value = "fixture.read", maxBytes = 3)
         String get(@RequestParam("secret") String secret);
 
         /** 验证授权码 POST 的重试抑制。 */
@@ -226,9 +249,9 @@ class SentinelExternalFeignIT {
         @ExternalOperation("fixture.timeout")
         String timeout();
 
-        /** 合法业务拒绝不计为供应商故障。 */
+        /** 合法业务拒绝即使正文超限也不计为供应商故障。 */
         @GetMapping("/400")
-        @ExternalOperation("fixture.invalid")
+        @ExternalOperation(value = "fixture.invalid", maxBytes = 3)
         String invalid();
     }
 }

@@ -42,6 +42,7 @@ final class OperationCredentialMask {
     private static final Pattern BEARER = Pattern.compile("(?i)\\bBearer\\s+([^\\s\"',;&]+)");
     private static final String AUTHORIZATION = CacheConstants.OAUTH2_TOKEN_KEY + ":resource-v3:";
     private static final Pattern LEGACY_TOKEN = Pattern.compile("^(?:access_token|refresh_token|id_token):");
+    private static final Pattern JWT_SUBJECT = Pattern.compile("^(?:apikey:|hmac:)?(u|id):(?:tn[0-9]+:)?");
 
     /** 仅提供无状态的脱敏操作。 */
     private OperationCredentialMask() {
@@ -124,8 +125,11 @@ final class OperationCredentialMask {
         }
         if (key.startsWith(CacheConstants.GATEWAY_JWT_CACHE_KEY)) {
             String suffix = key.substring(CacheConstants.GATEWAY_JWT_CACHE_KEY.length());
-            if (suffix.startsWith("u:")) {
-                return key;
+            // 与 AddJwtGlobalFilter.buildKey 保持一致。来源和租户均可选，只有 id 段存放凭据。
+            var subject = JWT_SUBJECT.matcher(suffix);
+            if (subject.find()) {
+                int start = CacheConstants.GATEWAY_JWT_CACHE_KEY.length() + subject.end();
+                return "u".equals(subject.group(1)) ? key : key.substring(0, start) + middle(key.substring(start));
             }
             int start = key.lastIndexOf(':') + 1;
             return key.substring(0, start) + middle(key.substring(start));

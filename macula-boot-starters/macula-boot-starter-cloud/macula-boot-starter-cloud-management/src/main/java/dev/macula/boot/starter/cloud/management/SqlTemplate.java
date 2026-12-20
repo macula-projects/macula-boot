@@ -25,8 +25,12 @@ import com.alibaba.druid.sql.ast.SQLObject;
 import com.alibaba.druid.sql.ast.expr.SQLBetweenExpr;
 import com.alibaba.druid.sql.ast.expr.SQLBinaryOpExpr;
 import com.alibaba.druid.sql.ast.expr.SQLBinaryOperator;
+import com.alibaba.druid.sql.ast.expr.SQLCastExpr;
 import com.alibaba.druid.sql.ast.expr.SQLCharExpr;
 import com.alibaba.druid.sql.ast.expr.SQLInListExpr;
+import com.alibaba.druid.sql.ast.expr.SQLInSubQueryExpr;
+import com.alibaba.druid.sql.ast.expr.SQLListExpr;
+import com.alibaba.druid.sql.ast.expr.SQLMethodInvokeExpr;
 import com.alibaba.druid.sql.ast.expr.SQLNullExpr;
 import com.alibaba.druid.sql.ast.expr.SQLNumericLiteralExpr;
 import com.alibaba.druid.sql.ast.expr.SQLTextLiteralExpr;
@@ -130,8 +134,10 @@ final class SqlTemplate {
                 set.setValue(mask(set.getValue()));
             } else if (node instanceof SQLSelectItem item && OperationCredentialMask.credential(item.getAlias())) {
                 item.setExpr(mask(item.getExpr()));
-            } else if (node instanceof SQLInListExpr list && sensitive(list.getExpr())) {
-                list.getTargetList().replaceAll(MaskingVisitor::mask);
+            } else if (node instanceof SQLInListExpr list) {
+                maskIn(list.getExpr(), list.getTargetList(), null);
+            } else if (node instanceof SQLInSubQueryExpr subquery) {
+                maskIn(subquery.getExpr(), List.of(), subquery.getSubQuery());
             } else if (node instanceof SQLBetweenExpr between && sensitive(between.getTestExpr())) {
                 between.setBeginExpr(mask(between.getBeginExpr()));
                 between.setEndExpr(mask(between.getEndExpr()));
@@ -151,13 +157,67 @@ final class SqlTemplate {
             depth--;
         }
 
-        /** 只按字段名判断，表名和普通字段不触发遮盖。 */
+        /** 只按字段名判断，函数和类型转换不能丢失参数中的凭据字段。 */
         private static boolean sensitive(SQLExpr expr) {
             if (expr instanceof SQLName name) {
                 return OperationCredentialMask.credential(name.getSimpleName());
             }
+            if (expr instanceof SQLMethodInvokeExpr function) {
+                // 内置长度函数只返回长度，掩盖阈值会把不同条件合并成同一条统计。
+                if (function.getOwner() == null && switch (function.getMethodName().toUpperCase(Locale.ROOT)) {
+                    case "LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH" -> true;
+                    default -> false;
+                }) {
+                    return false;
+                }
+                return function.getArguments().stream().anyMatch(MaskingVisitor::sensitive);
+            }
+            if (expr instanceof SQLCastExpr cast) {
+                return sensitive(cast.getExpr());
+            }
             return expr instanceof SQLVariantRefExpr variable
                 && OperationCredentialMask.credential(variable.getName().replace("@", ""));
+        }
+
+        /** IN 两侧按相同列序对应，标量、行值与子查询分别处理。行列不匹配时放弃展示原文。 */
+        private static void maskIn(SQLExpr left, List<SQLExpr> targets, SQLSelect query) {
+            var columns = rowItems(left);
+            if (columns == null) {
+                if (sensitive(left)) {
+                    if (query == null) {
+                        targets.replaceAll(MaskingVisitor::mask);
+                    } else {
+                        projection(query.getQuery(), 0);
+                    }
+                }
+                return;
+            }
+            for (int i = 0; i < columns.size(); i++) {
+                if (!sensitive(columns.get(i))) {
+                    continue;
+                }
+                for (var target : targets) {
+                    var fields = rowItems(target);
+                    if (fields == null || fields.size() != columns.size()) {
+                        throw new IllegalArgumentException("SQL row size");
+                    }
+                    fields.set(i, mask(fields.get(i)));
+                }
+                if (query != null) {
+                    projection(query.getQuery(), i);
+                }
+            }
+        }
+
+        /** 接受括号行构造器和 MySQL 的显式 ROW 语法，不把普通函数参数当作多列。 */
+        private static List<SQLExpr> rowItems(SQLExpr expr) {
+            if (expr instanceof SQLListExpr row) {
+                return row.getItems();
+            }
+            if (expr instanceof SQLMethodInvokeExpr call && "ROW".equalsIgnoreCase(call.getMethodName())) {
+                return call.getArguments();
+            }
+            return null;
         }
 
         /** 列清单同时约束每个 VALUES 行和 INSERT SELECT 的投影。 */

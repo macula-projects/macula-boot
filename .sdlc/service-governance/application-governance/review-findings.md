@@ -34,3 +34,22 @@
 ### 第 2 轮
 
 计划对象 58f85c95e64cbe6acf2c6fa29bc532c7be46bb98，仅复核新增的第 202–206 行。第 204 行包含异常脱敏及验证，第 205 行包含阻断自动重发及验证。重复抑制 2 项，新增发现 0 项。仅完成计划审查，未验证本次迁移代码。
+
+## Code · 服务治理与依赖监控联合交付
+
+2026-12-20。第 1 轮覆盖 `8e7e7588..8bc55a97`。每轮独立检查 Bugs、Security 和 Compliance，由另一位审查者核实发现。以下位置均以发现时源码为准。
+
+### 第 1 轮
+
+- ExternalFeignConfiguration.java:125 — Important — SpringEncoder DEBUG 会输出 DTO 和集合中的凭据。改用应用 JSON 映射器，回环校验实际请求以及日志。
+- ExternalFeignClient.java:84 — Minor — 错误响应过大会抹去 4xx、5xx 分类。仅丢弃超限正文，验证原 HTTP 状态和 Sentinel 异常计数。
+- SqlTemplate.java:133 — Important — 函数、行值与子查询可能暴露凭据列。采集和复核统一按列处理，保留普通值。
+- OperationCredentialMask.java:127 — Minor — API Key 与 HMAC 用户索引中的普通用户名被当作凭据。增加命名空间和用户名回归用例。
+
+### 第 2、3 轮
+
+第 2 轮仅查上述修复及测试，抑制重复 4 项。SqlTemplate.java:166 — Minor — 长度条件被合并统计。保留五种内置长度函数的比较阈值。第 3 轮仅查该例外和测试，抑制重复 1 项，无新增。三轮到上限。各轮 Nit 0/5，核验驳回 0，Compliance 无独立新增发现。原问题均已修复。
+
+## Recurring
+
+沿用 REVIEW.md 的 Security 检查和既有敏感日志约束。第三方请求日志、异常和指标均以回环回归测试约束。SQL 采集与二次校验共用测试样本，覆盖凭据及普通值。

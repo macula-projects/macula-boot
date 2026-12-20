@@ -68,6 +68,33 @@ class OperationStatisticsTest {
             .contains("username = 'alice'", "token_type = 'bearer'");
     }
 
+    /** 密码长度判断使用普通数字阈值，不应合并不同查询。 */
+    @Test
+    void preservesLengthThresholds() {
+        for (String function : List.of("length", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH", "BIT_LENGTH")) {
+            String prefix = "SELECT * FROM users WHERE " + function + "(password) > ";
+            assertThat(SqlTemplate.of(prefix + "8")).contains("> 8").isNotEqualTo(SqlTemplate.of(prefix + "9"));
+        }
+    }
+
+    /** 函数、行值与子查询仍按列定位，采集和治理端复核使用相同的脱敏结果。 */
+    @Test
+    void masksWrappedAndProjectedCredentials() {
+        for (String statement : List.of(
+            "SELECT name FROM users WHERE lower(password) = 'abcdefghi' AND name = 'alice'",
+            "SELECT name FROM users WHERE 'abcdefghi' = trim(lower(t.token)) AND name = 'alice'",
+            "SELECT name FROM users WHERE token IN (SELECT 'abcdefghi' FROM t WHERE name = 'alice')",
+            "SELECT name FROM users WHERE (name, token) IN (('alice', 'abcdefghi'), ('bob', '123456789'))",
+            "SELECT name FROM users WHERE (name, sk) NOT IN (SELECT 'alice', 'abcdefghi' UNION ALL SELECT 'bob', '123456789')")) {
+            assertThat(OperationStatistics.valid("DATABASE", statement)).isFalse();
+            String rendered = SqlTemplate.of(statement);
+            assertThat(rendered).as(statement).contains("alice", "ab****ghi").doesNotContain("abcdefghi", "123456789");
+            assertThat(OperationStatistics.valid("DATABASE", rendered)).as(rendered).isTrue();
+        }
+        assertThat(SqlTemplate.of("SELECT * FROM users WHERE lower(name) IN ('alice', 'bob')"))
+            .contains("'alice'", "'bob'");
+    }
+
     /** 验证多行列序、别名、逆向比较、转义和敏感表达式。 */
     @Test
     void handlesCredentialPositions() {
@@ -160,6 +187,15 @@ class OperationStatisticsTest {
         }
         String user = CacheConstants.SECURITY_USER_BTN_PERMS_KEY + "alice:";
         assertThat(OperationCredentialMask.redis(user + "abcdefghi:42")).isEqualTo(user + "ab****ghi:42");
+        for (String source : List.of("", "apikey:", "hmac:")) {
+            String prefix = CacheConstants.GATEWAY_JWT_CACHE_KEY + source;
+            for (String tenant : List.of("", "tn12:")) {
+                String principal = prefix + "u:" + tenant + "application";
+                assertThat(OperationCredentialMask.redis(principal)).isEqualTo(principal);
+                assertThat(OperationCredentialMask.redis(prefix + "id:" + tenant + "abcdefghi"))
+                    .isEqualTo(prefix + "id:" + tenant + "ab****ghi");
+            }
+        }
         for (String key : List.of(index + "{iam-oauth2}:v3:access_token:testinghash",
             CacheConstants.GATEWAY_JWT_CACHE_KEY + "u:alice", "jobs:task:foo", "store:stock:3", "routes:v3:123")) {
             assertThat(OperationCredentialMask.redis(key)).isEqualTo(key);
