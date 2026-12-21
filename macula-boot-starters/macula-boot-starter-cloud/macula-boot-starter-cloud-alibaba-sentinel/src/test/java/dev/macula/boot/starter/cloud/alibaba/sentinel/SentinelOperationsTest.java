@@ -45,6 +45,11 @@ class SentinelOperationsTest {
             FlowRuleManager.loadRules(List.of(new FlowRule("http.fixture.reject").setCount(0)));
             assertThatThrownBy(() -> SentinelOperations.enabled().rest("fixture.reject", calls::incrementAndGet))
                 .isInstanceOf(RestClientException.class);
+            assertThatThrownBy(() -> SentinelOperations.enabled().http("fixture.reject"))
+                .isInstanceOfSatisfying(SentinelOperations.Rejected.class, error -> {
+                    assertThat(error.degraded()).isFalse();
+                    assertThat(error).hasNoCause();
+                });
             assertThat(calls).hasValue(0);
             assertThat(SentinelOperations.direct().rest("fixture.reject", calls::incrementAndGet)).isEqualTo(1);
             assertThatThrownBy(() -> SentinelOperations.enabled().http("https://host/path?secret=value"))

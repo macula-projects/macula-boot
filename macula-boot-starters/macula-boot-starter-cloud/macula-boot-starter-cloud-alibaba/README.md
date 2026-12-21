@@ -196,3 +196,11 @@ Macula Cloud System 通过内网 HTTP 读取 OpenAPI，使用注册 IP 和原生
 ## Sentinel 运行诊断
 
 仅 Alibaba 模式支持。使用独立内网管理端口和监控身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。
+
+显式启用 `spring.cloud.sentinel.enabled=true` 时，Starter 可为治理端核实首次请求前的资源名。MVC 使用业务容器实际注册的 Sentinel 拦截器、唯一方法和路径模板。当前 MVC v6 适配器使用上下文和路径模板，`http-method-specify` 不会给资源名添加方法前缀。转发入口由治理端根据各实例已有的入口记录核实，不能直接把 Controller 路径当作网关路径。
+
+Feign 仅核实已有客户端上下文中的保护器和契约。关闭适配、覆盖目标地址、无法确认的自定义 Builder、MVC 自定义 URL 清洗及拦截范围均需等待实际运行证据。仅有接口文档或方法注解不能证明已接入保护。
+
+## Sentinel MVC 入口拒绝
+
+已由 Alibaba 的 WebMVC v6 拦截器保护的接口，默认返回 [统一的 HTTP 状态和 JSON Result](../macula-boot-starter-cloud-alibaba-sentinel/README.md#http-入口拒绝)。升级前先确认调用方能处理非 2xx 响应。应用已有的 `BlockExceptionHandler` Bean 或 `spring.cloud.sentinel.block-page` 跳转页优先。沿用 Alibaba 的启用条件，关闭 `spring.cloud.sentinel.enabled` 或 `spring.cloud.sentinel.filter.enabled` 时不接管入口。控制器主动返回的业务状态和认证协议保持原样。

@@ -265,3 +265,80 @@ Cloud 的 macula-cloud-governance 仅调整 service/support/sentinel 下 Sentine
 - 已完成上述范围。可选外部接口变体按固定操作名聚合，每项至多 8 个。首次部署时旧采集实例没有路径变体，保留已经核实的客户端和逻辑操作。动态地址只有显式外部 RestClient 上报协议及方法。普通 HTTP、RPC 不凭名称判断内外关系。继续按原始 Sentinel 名称统计、校验和发布。
 - Java 17 离线 Maven 定向验证通过。Boot 的 Alibaba Sentinel 23 项单测、13 项回环与快照集成，Alibaba 内外部 Feign 10 项单测、2 项回环集成。隔离 Maven 仓和 Cloud 源码副本验证 Governance 19 项、IAM 9 项、System 5 项。补充外部路径越权测试后，沙箱内 Mockito 不能附加 JVM，改用本地隔离副本重跑 19 项通过。两仓 11 个 Java 文件 Checkstyle 零违规。
 - Admin 的 378 项 Vitest、Docker 模式构建及 15 项应用治理 Cypress 模拟接口用例通过。初轮英文搜索提示断言沿用了旧文案，修订后复测通过。覆盖 390、1024、1260 和 1560 像素、对端跳转、多路径查询、只读和租户切换。ESLint 无错误，有 Prettier 排版提示，未批量改写。没有向真实第三方发请求，未修改运行镜像或发布规则。
+
+## 下游调用累计统计补充计划（2026-12-21）
+
+2026-12-21 用户确认按本补充计划实施并验证，暂不更新镜像。依据 Cloud 同目录 2026-12-19 已确认的 spec.md 中 R1、R3、R5，以及本次飞书部门查询的反馈。原计划的已确认范围不变。
+
+### Files that change
+
+- Boot 的 `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-alibaba-sentinel/`。更新 README.md、`dev.macula.boot.starter.cloud.alibaba.sentinel` 下的 SentinelSnapshotEndpoint.java、SentinelSnapshotIT.java，新增同包 SentinelOutboundCounter.java 和 SentinelOutboundCounterTest.java。相邻 `macula-boot-starter-cloud-alibaba` 仅补充 `dev.macula.boot.starter.cloud.alibaba.config.SentinelExternalFeignIT` 回环测试。
+- Cloud 的 `macula-cloud-governance/`。更新 README.md、`dev.macula.cloud.governance.service.support.sentinel` 下的 SentinelMetricsClient.java 和 SentinelGovernanceIT.java。
+- Cloud 的 `macula-cloud-admin/`。更新 README.md、`src/views/governance/sentinel/{resourceCatalog.js,ResourceList.vue,ResourceDetail.vue}`、`src/locales/lang/{zh-cn,en}.js`、`tests/unit/sentinelResources.test.js` 和 `cypress/e2e/sentinel.cy.js`。不改依赖、部署参数和业务调用。
+
+### Order of work
+
+1. Boot 在只读管理端点生存期用 Sentinel 1.8.9 的退出回调，按出站资源节点统计已完成调用，回调不可用时省略字段。排除阻断和熔断后的 Mock，沿用 Sentinel 的异常标记，未记录异常计成功，已记录异常计异常，不从业务返回体重判。一次出站执行计一次。累计请求数等于成功加异常，不含在途。完成时间与该次耗时按同一事件成对更新。仅向现有已识别的 OUTBOUND 资源返回可选统计，现有 QPS、RT、限流、Mock、规则发布均不变。
+2. Governance 先沿用资源可见性与实例校验，再对新增统计白名单投影。成功与异常用非负十进制长整数字符串，累计请求数由两者相加。最近完成时间为毫秒时间戳，耗时以毫秒计。丢弃非法、超范围、缺字段和多余内容，保留原实时指标。完整报告和轻量轮询一致。
+3. Admin 在「下游调用」列表直接显示累计请求数、最近调用时间和耗时，详情补充成功、异常和逐实例五项。保留现有实时列、筛选、操作和十秒刷新，中文与英文、桌面与窄屏同步。只合并可确认同一资源的实例，使用精确整数计算。取最近完成的一次及其耗时，同毫秒时用固定的实例顺序决定。明确标明统计从实例开始采集时起。仅有声明、无有效数据时显示「—」。覆盖不足标明实例数与部分统计，重复或方向不明不混算。刷新页面不累加快照，不补造历史趋势。
+
+### Risks
+
+- 当前运行实例重启或端点重建后重新计数，实例上下线会改变汇总，时钟偏差会影响跨实例先后。无历史回填，不新增持久化或读取业务日志。业务拒绝可能按适配器现有定义正常返回，成功仅指 Sentinel 未记异常。
+- 仅保留有上限的节点统计，避免在调用路径解析目录、保存入参、响应、异常或连接信息。处理并发、异步、同名冲突和注销，观察异常不改变原始业务结果。缺证据不展示假零。使用旧端点、回退或混部时仍可读取原实时指标。
+- 保持既有管理端口、网关授权、租户范围、资源数量和响应大小约束。不新增外部调用、规则、表或开关。可独立回退三个模块。本次只实施与验证，不更新镜像或发布规则。
+
+### Proof
+
+- Java 17 离线 Maven 单测、集成测试与 Checkstyle。使用真实 Sentinel 与外部 Feign 回环验证单次请求在秒级 QPS 归零后仍可见，多次读不重复计数。覆盖异常、拦截、异步、并发、上限、回调注销、同名方向、时间和耗时配对。Governance 用快照替身核验权限、旧格式、截断、非法数据及完整和轻量读取。
+- Admin 用 Vitest 验证大整数、多实例、缺数、最新调用配对及重启，Cypress 模拟飞书查询后再进页面、刷新、旧实例及中英文窄屏。运行 ESLint 和 docker 模式构建。仅用合成回环，不访问真实飞书，不发布配置。
+
+### 下游调用累计统计实施记录（2026-12-21）
+
+- 按确认范围完成，未扩展文件或改变业务调用。Boot 用限额内的节点统计出站完成事件，退出观察器异常只丢弃该次样本。Governance 在既有可见性检查后投影四个字段。Admin 按当前实例快照汇总，列表在原实时指标下补充累计请求和最近调用，详情展开成功、异常与逐实例数据。统计从端点注册开始，重建后重新计数，缺数据不回填。
+- 使用包含工作区原改动的隔离副本和临时 Maven 仓库。Java 17 下 Boot 两个相关模块及依赖的单测和 `Sentinel*IT` 合计通过 118 项。真实外部 Feign 适配器请求本机回环服务，等 1.2 秒后通过 QPS 为 0，成功调用仍为 1，异常与拦截分别验证。覆盖异步、并发、观察器异常、配额与注销。首次跨仓构建因本地 POM 中的 `${revision}` 未展开而中止，按仓库约定使用 `install -Pdeploy` 在隔离仓库生成可解析的 POM 后复测通过，无远程部署。
+- Governance 单测通过 92 项，指定 Sentinel 集成测试通过 23 项。3 项需要专用 HTTPS 或 OIDC 环境，1 项需要可写的隔离 Nacos，均按环境条件跳过。两仓本次 7 个 Java 文件 Checkstyle 零违规。
+- Admin 的 432 项 Vitest、30 项应用治理 Cypress 模拟用例、ESLint 错误检查和 Docker 模式前端构建通过。浏览器核对中文单实例和英文窄屏混合实例，十秒刷新后累计值不重复，旧格式显示「—」。构建保留已有大分块提示。未请求真实飞书，未发布规则或配置，未更新镜像。
+
+2026-12-21 用户确认下游调用累计统计的实施结果符合补充计划，保留代码与验证结果，暂不更新镜像。
+
+## 2026-12-21 补充计划 · 首次请求前配置限流、熔断
+Status: accepted
+
+2026-12-21 用户确认按补充计划实施并验证，暂不更新镜像、不发布规则。
+
+承接应用治理规格 R2 至 R5。用户确认能确定真实资源名即可提前配置，未观测时指标仍显示「—」。本段替代原先普通资源必须已有流量和仅固定查询允许提前熔断的限制。范围为 Boot 和 Cloud 本地实现与隔离验证，不部署、不发布真实规则。
+
+### Files that change
+
+- Boot 的 macula-boot-starter-cloud-alibaba-sentinel 模块 README.md、dev.macula.boot.starter.cloud.alibaba.sentinel 下 SentinelResourceIntrospector.java、SentinelSnapshotEndpoint.java、SentinelManagementAutoConfiguration.java、新增 SentinelResourceProofProvider.java、SentinelResourceIntrospectorTest.java 和 SentinelSnapshotTest.java。macula-boot-starter-cloud-alibaba 模块 pom.xml、README.md、dev.macula.boot.starter.cloud.alibaba.config 下新增 SentinelResourceProofAutoConfiguration.java、META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports 以及新增 SentinelResourceProofAutoConfigurationTest.java、现有 SentinelMvcBlockIT.java、SentinelFeignIT.java、SentinelExternalFeignIT.java。
+- Cloud 的 macula-cloud-governance 模块 README.md、dev.macula.cloud.governance.service.support.sentinel 下 SentinelResourceCatalog.java、SentinelRuleSupport.java、SentinelRuleValidator.java，新增同包 SentinelDeclaredResources.java，及测试 SentinelResourceCatalogTest.java、SentinelRuleValidatorTest.java、SentinelGovernanceIT.java、SentinelProtectionIT.java。
+- Cloud 的 macula-cloud-admin 模块 README.md、src/views/governance/sentinel/ 下 resourceCatalog.js、rulePublication.js、ResourceList.vue、ResourceDetail.vue、RuleForm.vue、RuleDrawer.vue、useSentinel.js，src/locales/lang/{zh-cn,en}.js、tests/unit/{sentinelPublication,sentinelResources}.test.js、cypress/e2e/sentinel.cy.js。沿用现有 Java 17、Vue、Vitest 和 Cypress，复用父 POM 既有版本，Alibaba Starter 仅显式添加 optional 的 spring-webmvc 编译依赖以访问 MVC 映射，不向非 Web 应用传递 MVC。不新增表、配置项或授权。
+
+### Order of work
+
+1. Boot 在已有管理快照增加可选的静态资源核实信息，沿用独立管理端口、授权、长度和数量限制。仅从业务上下文已注册 MVC 映射、实际官方拦截器和生效命名设置核实每个方法及模板，区分 HTTP 方法前缀和 contextPath 是否参与命名。跳过不确定的自定义清洗、排除项和模板。只对实际被拦截的目标输出安全模板或匹配摘要，不发探测请求，不读取业务参数。核实每个 Feign 客户端的保护适配器及真实目标模板，关闭、绕开或自定义 Builder 时仅保留发现，不创建代理。外部 Feign 复用已绑定的保护器核实。显式自定义资源只接受已接入的固定埋点。缺少可选类时保持原行为。区分静态可配置与已观测，不制造流量。
+2. Governance 对照授权 OpenAPI 和每台实例的目标映射与实际命名模式。使用固定上下文或核实过的入口前缀构造精确目标。动态转发前缀只承认每台实例都已出现并可核实的当前服务入口范围，按同一套官方命名规则与目标自身的 MVC 模板组合。对多实例逐一核对该接口的 HTTP 方法、模板与入口范围。详情与表单明确显示完整作用路径和范围，不承诺涵盖直连等其他入口。不能只凭其他接口样本或一台 OpenAPI 推断。跨实例不一致、混用入口无法唯一选择、同路径多方法无法隔离、映射缺失、原名碰撞时不猜测。已有运行资源始终保留原名。
+3. 下游、显式自定义资源要求所有目标实例对可执行声明、原名、方向、适配器、服务、方法与模板一致。未观测只放开 flow、degrade，须有绑定、权限与有效声明。保留现有固定查询 JSON 独立校验，不把普通规则资格带给 Mock。网关仅允许已核实的发布路由或已加载 API 分组按原 ID、模式配置普通 gw-flow。前后端对未观测网关资源禁用参数入口及切换，服务端拒绝新增或改写带 paramItem 的规则，包括直接提交和回滚。热点、来源和系统保护不扩权。
+4. 报告、预览、回滚、确认共用同一资格判定。按需复查声明或授权接口目录，保留已有未改规则与删除能力。权限撤销、绑定漂移、证据不全或歧义不得误发。轮询不拉取接口文档，原始核实信息不透传浏览器。旧实例没有新字段时保留原有运行资源与已核实查询的原有能力。
+5. Admin 列表、详情、全部规则按服务端 actions 和可写类型判断，不再要求 observed 大于零。保留对外接口优先限流、下游调用限流和熔断的既有分工。未采到数据时数值为「—」，趋势不补零。能配置则展示按钮，无可信资源名时说明「暂无法确定资源名」，权限不足仍显示只读。刷新、首次出现真实流量及切换服务时不能把旧草稿或规则移到另一个资源上。
+
+### Risks
+
+入口和直连可能对应不同资源，多方法共用名称会扩大作用范围。仅有 OpenAPI 文档但全服务缺少可核实的动态入口时仍不可预配。旧规则、Nacos 目标、权限、JWT、订阅和已有 Mock 约束不变。回退代码不自动撤回已写入的规则。本次不接触真实规则。
+
+### Proof
+
+- Boot 用真实 MVC 和 Feign 回环验证首调前已核实的资源名与首次执行一致，覆盖转发前缀、直接入口、方法前缀、关闭 Feign 和自定义覆盖。无调用时不产生统计，静态声明过多、可选依赖缺失或自定义清洗时不猜测。
+- Governance 覆盖全实例映射一致或不一致、名称冲突、目录缺失、旧实例、权限、已发布路由和分组、未观测参数规则直接提交与回滚拒绝、预览后证据变化、原样保留和删除。隔离验证首次请求限流和触发熔断后的拦截，覆盖预览、确认及回滚，只用内存替身与隔离回环。两仓改动 Java Checkstyle 与模块构建。
+- Vitest、Cypress 与 build:docker 验证截图中的「—」与可点按钮同屏，双语、抽屉与全部规则、权限、已有 Mock、网关参数入口限制、轻量刷新、第一次有流量时保持相同名称和规则。正式发布只走测试替身。
+
+### 首次请求前配置限流、熔断实施记录（2026-12-21）
+
+- Boot 在独立管理快照提供可选的 `verifiedNames` 和 `webMapping`。核实已接入的固定声明、业务 MVC 拦截器及唯一方法模板，不为静态目标创建统计节点。管理端口和鉴权不变。
+- 实测当前 Sentinel MVC v6 适配器即使开启 `http-method-specify` 也不拼接方法名，按实际行为上报。直连和 `X-Forwarded-Prefix=/api/system` 的回环请求都在首次调用时收到 429，Controller 未执行。真实 Feign 回环覆盖开关及自定义 Builder，外部 Feign 覆盖固定操作。另用测试提供者核对快照过滤，包含不可代理方法和不安全路径。
+- Java 17、隔离的 Maven 本地仓库，离线构建 Alibaba Starter 及其依赖，运行单测和 `Sentinel*IT`，共通过 129 项。11 个变更 Java 文件的 Checkstyle 无违规。
+
+本次按已确认的补充计划实施，无范围变更。以上为开发阶段隔离验证，已比对写回的 37 个文件，保留既有未提交工作。不更新镜像，不访问真实 Nacos 或发布业务规则，不提交或推送。
+
+2026-12-21 用户确认首次请求前配置限流、熔断的实施结果符合补充计划，保留代码与验证结果，暂不更新镜像、不发布规则。

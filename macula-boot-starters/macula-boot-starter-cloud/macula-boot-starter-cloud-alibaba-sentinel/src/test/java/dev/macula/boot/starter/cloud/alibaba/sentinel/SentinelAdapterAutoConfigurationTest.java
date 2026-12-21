@@ -51,6 +51,24 @@ class SentinelAdapterAutoConfigurationTest {
         }
     }
 
+    /** 只有应用显式开启、有声明、有依赖时才注册独立的加载组件。 */
+    @Test
+    void requiresAnExplicitContractAndNacos() {
+        enabled.run(ctx -> assertThat(ctx).doesNotHaveBean(SentinelMockSubscription.class));
+        enabled.withBean(SentinelMockContract.JsonQueries.class,
+            () -> SentinelMockContract.jsonQueries(SentinelMockRegistryTest.Queries.class)).run(ctx -> {
+            assertThat(ctx).hasSingleBean(SentinelMockSubscription.class);
+            assertThat(ctx.getBean(SentinelMockRegistry.class).json("fixture.orders")).isTrue();
+        });
+        enabled.withBean(SentinelMockContract.class, SentinelMockRegistryTest::contract)
+            .run(ctx -> assertThat(ctx).hasSingleBean(SentinelMockSubscription.class).hasSingleBean(SentinelMockRegistry.class));
+        enabled.withClassLoader(new FilteredClassLoader("com.alibaba.nacos.api"))
+            .withBean(SentinelMockContract.class, SentinelMockRegistryTest::contract)
+            .run(ctx -> assertThat(ctx).hasNotFailed().doesNotHaveBean("sentinelMockSubscription"));
+        runner.withBean(SentinelMockContract.class, SentinelMockRegistryTest::contract)
+            .run(ctx -> assertThat(ctx).doesNotHaveBean(SentinelMockRegistry.class));
+    }
+
     /** 适配器按需创建，用户提供的执行入口优先。 */
     @Test
     void respectsUserBeansAndClasspath() {
@@ -66,6 +84,30 @@ class SentinelAdapterAutoConfigurationTest {
             .run(ctx -> assertThat(ctx).hasNotFailed().doesNotHaveBean(SentinelReactorAdapter.class)
                 .doesNotHaveBean(SentinelGrpcAdapter.class).doesNotHaveBean(SentinelApacheHttpClientAdapter.class)
                 .doesNotHaveBean(SentinelRocketMqAdapter.class));
+    }
+
+    /** 仅实际绑定同一个注册表的 Feign 保护器能证明本实例支持 JSON 兜底。 */
+    @Test
+    void verifiesInstalledJsonProtection() {
+        var configured = enabled.withConfiguration(AutoConfigurations.of(SentinelManagementAutoConfiguration.class))
+            .withBean("managementSecurityFilterChain", Object.class, Object::new)
+            .withBean(SentinelMockContract.class, SentinelMockRegistryTest::jsonContract)
+            .withPropertyValues("macula.security.management.enabled=true", "management.server.port=9011");
+        configured.run(ctx -> {
+            var registry = ctx.getBean(SentinelMockRegistry.class);
+            registry.install("a".repeat(64), "[]");
+            assertThat(ctx.getBean(SentinelSnapshotEndpoint.class).snapshot()).containsKey("mock");
+            assertThat(SentinelAdapterAutoConfiguration.Adapters.ExternalFeign.bound(ctx.getBeanFactory(),
+                new SentinelMockRegistry(java.util.List.of(SentinelMockRegistryTest.jsonContract())))).isFalse();
+        });
+        for (var missing : java.util.List.of(configured.withPropertyValues("feign.sentinel.enabled=false"),
+            configured.withClassLoader(new FilteredClassLoader("dev.macula.boot.starter.feign", "feign")),
+            configured.withBean(ExternalFeignConfiguration.Protection.class, () -> (operation, call) -> call.execute()))) {
+            missing.run(ctx -> {
+                ctx.getBean(SentinelMockRegistry.class).install("a".repeat(64), "[]");
+                assertThat(ctx.getBean(SentinelSnapshotEndpoint.class).snapshot()).doesNotContainKey("mock");
+            });
+        }
     }
 
     /** 独立开关及可选类路径只影响 Feign 保护，保留用户扩展点。 */

@@ -42,6 +42,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @since 6.1.0
  */
 class SentinelResourceIntrospectorTest {
+    /** 仅有目录不证明保护器已绑定，禁止静态声明自动成为可预配目标。 */
+    @Test
+    void declarationsDoNotProveBinding() {
+        var catalog = new SentinelResourceIntrospector();
+        catalog.register(new SentinelResourceMetadata("stock", SentinelResourceMetadata.Kind.CUSTOM,
+            "SentinelResource", null, null, null, List.of()));
+        assertThat(catalog.candidates()).hasSize(1);
+        assertThat(catalog.verifiedNames()).isEmpty();
+    }
+
     /**
      * 只注册类型，不允许访问目标。
      * @since 6.1.0

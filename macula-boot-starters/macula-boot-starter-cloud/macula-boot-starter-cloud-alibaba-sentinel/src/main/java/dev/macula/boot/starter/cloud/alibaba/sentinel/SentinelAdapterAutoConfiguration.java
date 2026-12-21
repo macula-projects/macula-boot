@@ -18,7 +18,10 @@
 package dev.macula.boot.starter.cloud.alibaba.sentinel;
 
 import dev.macula.boot.starter.feign.config.ExternalFeignConfiguration;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -27,6 +30,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.util.ClassUtils;
+
+import java.util.List;
 
 /**
  * 仅在业务应用显式启用 Sentinel 时提供适配器。各框架由应用选择接入点。
@@ -56,6 +61,33 @@ public class SentinelAdapterAutoConfiguration {
     @ConditionalOnClass(name = "com.alibaba.csp.sentinel.SphU")
     static class Adapters {
         /**
+         * 不为未选择的应用创建监听器。裁剪 SDK 或使用其他配置中心时保持原始拒绝。
+         *
+         * @since 6.1.0
+         */
+        @Configuration(proxyBeanMethods = false)
+        @ConditionalOnBean(SentinelMockRegistry.Source.class)
+        @ConditionalOnClass(name = {"com.alibaba.nacos.api.config.ConfigService",
+            "com.alibaba.csp.sentinel.datasource.nacos.NacosDataSource",
+            "com.alibaba.cloud.sentinel.datasource.factorybean.NacosDataSourceFactoryBean"})
+        static class MockSupport {
+            /** 汇总应用显式声明的只读操作。 */
+            @Bean
+            @ConditionalOnMissingBean
+            SentinelMockRegistry sentinelMockRegistry(List<SentinelMockRegistry.Source> declarations) {
+                return new SentinelMockRegistry(declarations);
+            }
+
+            /** 业务单例就绪后才核实原生订阅，不修改其配置。 */
+            @Bean
+            @ConditionalOnMissingBean
+            SentinelMockSubscription sentinelMockSubscription(SentinelMockRegistry registry,
+                    ConfigurableListableBeanFactory beans, Environment environment) {
+                return new SentinelMockSubscription(registry, beans, environment);
+            }
+        }
+
+        /**
          * 子配置隔离可选的 OpenFeign 依赖，显式关闭时保留第三方凭据隔离。
          *
          * @since 6.1.0
@@ -64,11 +96,18 @@ public class SentinelAdapterAutoConfiguration {
         @ConditionalOnClass(name = {"dev.macula.boot.starter.feign.config.ExternalFeignConfiguration", "feign.Feign"})
         @ConditionalOnProperty(name = "feign.sentinel.enabled", havingValue = "true", matchIfMissing = true)
         static class ExternalFeign {
+            /** 核实唯一已实例化的保护器，用户替换或存在多个候选时不声明 JSON 能力。 */
+            static boolean bound(ConfigurableListableBeanFactory beans, SentinelMockRegistry registry) {
+                var names = beans.getBeanNamesForType(ExternalFeignConfiguration.Protection.class, false, false);
+                return names.length == 1 && beans.getSingleton(names[0]) instanceof SentinelExternalFeignAdapter adapter
+                    && adapter.uses(registry);
+            }
+
             /** 仅在专用 Builder 处保护一次。 */
             @Bean
             @ConditionalOnMissingBean(ExternalFeignConfiguration.Protection.class)
-            SentinelExternalFeignAdapter sentinelExternalFeignAdapter(SentinelOperations operations) {
-                return new SentinelExternalFeignAdapter(operations);
+            SentinelExternalFeignAdapter sentinelExternalFeignAdapter(SentinelOperations operations, ObjectProvider<SentinelMockRegistry> mocks) {
+                return new SentinelExternalFeignAdapter(operations, mocks.getIfUnique());
             }
         }
 
@@ -107,8 +146,8 @@ public class SentinelAdapterAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean
         @ConditionalOnClass(name = "org.springframework.web.client.RestClient")
-        SentinelRestClientInterceptor.Factory sentinelRestClientFactory(
-                SentinelOperations delegate, SentinelResourceIntrospector.Adapters resources) {
+        SentinelRestClientInterceptor.Factory sentinelRestClientFactory(SentinelOperations delegate,
+                SentinelResourceIntrospector.Adapters resources, ObjectProvider<SentinelMockRegistry> mocks) {
             var operations = new ClientOperations(delegate, resources, "RestClient");
             return new SentinelRestClientInterceptor.Factory() {
                 /** 常规客户端只标注适配层。 */
@@ -120,7 +159,7 @@ public class SentinelAdapterAutoConfiguration {
                 /** 外部客户端自己记录协议和方法，直接复用执行入口以免重复登记。 */
                 @Override
                 public SentinelRestClientInterceptor external(String operation) {
-                    return new SentinelRestClientInterceptor(delegate, operation, resources);
+                    return new SentinelRestClientInterceptor(delegate, operation, resources, mocks.getIfUnique());
                 }
             };
         }

@@ -19,12 +19,16 @@ package dev.macula.boot.starter.cloud.alibaba.sentinel;
 
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.client.ClientHttpResponse;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -37,6 +41,7 @@ import java.io.InputStream;
 public final class SentinelRestClientInterceptor implements ClientHttpRequestInterceptor {
     private final SentinelOperations operations;
     private final String operation;
+    private final SentinelMockRegistry mocks;
     private final SentinelResourceIntrospector.Adapters external;
 
     /**
@@ -62,6 +67,13 @@ public final class SentinelRestClientInterceptor implements ClientHttpRequestInt
     /** 外部专用客户端在请求时只允许登记协议、方法和预先声明的操作名。 */
     SentinelRestClientInterceptor(SentinelOperations operations, String operation,
                                   SentinelResourceIntrospector.Adapters external) {
+        this(operations, operation, external, null);
+    }
+
+    /** 只为显式登记的外部专用客户端附加本地响应契约。 */
+    SentinelRestClientInterceptor(SentinelOperations operations, String operation, SentinelResourceIntrospector.Adapters external,
+                                  SentinelMockRegistry mocks) {
+        this.mocks = mocks;
         this.operations = operations;
         this.operation = operation;
         this.external = external;
@@ -81,6 +93,12 @@ public final class SentinelRestClientInterceptor implements ClientHttpRequestInt
         try {
             scope = operations.http(operation);
         } catch (SentinelOperations.Rejected blocked) {
+            if (blocked.degraded() && external != null && mocks != null && body.length == 0 && HttpMethod.GET.equals(request.getMethod())) {
+                byte[] response = mocks.rest(operation, request.getURI());
+                if (response != null) {
+                    return new StaticResponse(response);
+                }
+            }
             throw new IOException("Downstream request blocked");
         }
         try {
@@ -88,6 +106,52 @@ public final class SentinelRestClientInterceptor implements ClientHttpRequestInt
         } catch (IOException | RuntimeException | Error failure) {
             scope.close();
             throw failure;
+        }
+    }
+
+    /**
+     * 模拟值只允许 JSON 200。响应头与状态均不可配置，每个请求持有独立字节流。
+     *
+     * @since 6.1.0
+     */
+    private static final class StaticResponse implements ClientHttpResponse {
+        private final HttpHeaders headers = new HttpHeaders();
+        private final InputStream body;
+
+        /** 仅接受已经校验和编码的有限响应。 */
+        private StaticResponse(byte[] response) {
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setContentLength(response.length);
+            body = new ByteArrayInputStream(response);
+        }
+
+        /** 返回固定的成功状态。 */
+        @Override
+        public HttpStatusCode getStatusCode() {
+            return HttpStatus.OK;
+        }
+
+        /** 不暴露原始拒绝上下文。 */
+        @Override
+        public String getStatusText() {
+            return HttpStatus.OK.getReasonPhrase();
+        }
+
+        /** 返回长度和格式，不携带请求凭据。 */
+        @Override
+        public HttpHeaders getHeaders() {
+            return headers;
+        }
+
+        /** 交由原 RestClient 消息转换器读取。 */
+        @Override
+        public InputStream getBody() {
+            return body;
+        }
+
+        /** 内存响应不持有网络连接或 Sentinel 入口。 */
+        @Override
+        public void close() {
         }
     }
 

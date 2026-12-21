@@ -157,5 +157,9 @@
             </exclusions>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>dev.macula.boot</groupId>
+            <artifactId>macula-boot-commons</artifactId>
+        </dependency>
     </dependencies>
 </project>

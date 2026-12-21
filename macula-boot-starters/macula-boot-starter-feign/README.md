@@ -222,7 +222,7 @@ public interface StockApi {
 
 请求体支持原始字符串、字节数组、Map 表单和 JSON。DTO 与集合仅按 JSON 编码，避免调试日志输出字段值。错误正文超出读取上限时舍弃诊断信息，保留 HTTP 状态。
 
-可选的 `ExternalFeignConfiguration.Protection` 在每次调用时只接收固定操作名和一个执行回调，覆盖编码、网络传输及解码。未接入治理时仍使用同样的客户端隔离。
+可选的 `ExternalFeignConfiguration.Protection` 原签名只接收固定操作名和执行回调，覆盖编码、网络传输及解码。默认重载在固定目标与接口声明一致时额外传入方法身份，其他情况传入 null，既有实现和 Lambda 继续走原签名。请求参数与实际地址不会交给策略。未接入治理时仍使用同样的客户端隔离。
 
 ### 使用服务发现的内部接口
 

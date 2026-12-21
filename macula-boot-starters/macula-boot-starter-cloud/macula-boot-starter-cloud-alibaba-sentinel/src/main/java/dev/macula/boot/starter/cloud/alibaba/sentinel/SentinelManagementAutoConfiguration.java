@@ -20,6 +20,7 @@ package dev.macula.boot.starter.cloud.alibaba.sentinel;
 import com.alibaba.cloud.sentinel.datasource.factorybean.NacosDataSourceFactoryBean;
 import com.alibaba.csp.sentinel.datasource.nacos.NacosDataSource;
 import com.alibaba.csp.sentinel.slots.clusterbuilder.ClusterBuilderSlot;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.actuate.endpoint.web.annotation.WebEndpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -58,11 +59,15 @@ public class SentinelManagementAutoConfiguration {
      * @param environment 运行环境
      * @param context 用于判断当前服务实际装配的适配器
      * @param beans 提供应用启动后注册的规则数据源
+     * @param mocks 当前业务上下文的独立兜底订阅
+     * @param proofs 可选的适配器核验信息，不改变原始运行统计
      * @return 当前进程的只读快照
      */
     @Bean
     @ConditionalOnMissingBean
-    SentinelSnapshotEndpoint sentinelSnapshotEndpoint(Environment environment, ApplicationContext context, ConfigurableListableBeanFactory beans) {
+    SentinelSnapshotEndpoint sentinelSnapshotEndpoint(Environment environment, ApplicationContext context,
+                                                      ConfigurableListableBeanFactory beans, ObjectProvider<SentinelMockRegistry> mocks,
+                                                      ObjectProvider<SentinelResourceProofProvider> proofs) {
         int port = environment.getProperty("management.server.port", Integer.class, -1);
         Assert.state(port > 0 && port != environment.getProperty("server.port", Integer.class, 8080),
             "Sentinel diagnostics require a dedicated management port");
@@ -74,8 +79,25 @@ public class SentinelManagementAutoConfiguration {
             && ClassUtils.isPresent("com.alibaba.cloud.sentinel.datasource.factorybean.NacosDataSourceFactoryBean", context.getClassLoader());
         // SCA 在所有单例创建后才注册数据源，读取快照时再查，避免把配置声明当作实际订阅。
         return new SentinelSnapshotEndpoint(environment, parser, hasBean(context, adapter + "gateway.sc.SentinelGatewayFilter"),
-            types -> nacos ? bindings(beans, types) : Map.of(), SingletonSupplier.of(() -> new SentinelResourceIntrospector(beans)),
-            context.getClassLoader());
+            types -> nacos ? bindings(beans, types) : Map.of(),
+            SingletonSupplier.of(() -> new SentinelResourceIntrospector(beans, proofs.getIfUnique())),
+            context.getClassLoader(), () -> {
+                var registry = mocks.getIfUnique();
+                if (registry == null || registry.hasJsonContracts() && !jsonEnabled(environment, context, beans, registry)) {
+                    return Map.of();
+                }
+                return registry.snapshot();
+            });
+    }
+
+    /** 避免仅因静态声明存在就开放返回值配置。缺少可选 SDK 时不加载引用它的配置类。 */
+    private static boolean jsonEnabled(Environment environment, ApplicationContext context, ConfigurableListableBeanFactory beans,
+                                       SentinelMockRegistry registry) {
+        return "true".equalsIgnoreCase(environment.getProperty("spring.cloud.sentinel.enabled"))
+            && "true".equalsIgnoreCase(environment.getProperty("feign.sentinel.enabled", "true"))
+            && ClassUtils.isPresent("feign.Feign", context.getClassLoader())
+            && ClassUtils.isPresent("dev.macula.boot.starter.feign.config.ExternalFeignConfiguration$Protection", context.getClassLoader())
+            && SentinelAdapterAutoConfiguration.Adapters.ExternalFeign.bound(beans, registry);
     }
 
     /** 只读已注册的工厂，不触发新连接。通过 SCA 的标准 JSON 转换器识别规则类型，重复绑定不能作为发布依据。 */

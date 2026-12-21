@@ -23,6 +23,7 @@ import com.alibaba.csp.sentinel.ResourceTypeConstants;
 import com.alibaba.csp.sentinel.SphU;
 import com.alibaba.csp.sentinel.Tracer;
 import com.alibaba.csp.sentinel.slots.block.BlockException;
+import com.alibaba.csp.sentinel.slots.block.degrade.DegradeException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -161,9 +162,22 @@ public interface SentinelOperations {
      * @since 6.1.0
      */
     final class Rejected extends IllegalStateException {
-        /** 不传播可能包含规则上下文的底层异常。 */
+        private final boolean degraded;
+
+        /** 未知拒绝不能触发熔断模拟。 */
         Rejected() {
+            this(false);
+        }
+
+        /** 只保留本次入口拒绝分类，避免向调用方传播规则和上下文。 */
+        private Rejected(boolean degraded) {
             super("Sentinel blocked the operation");
+            this.degraded = degraded;
+        }
+
+        /** 只有 Sentinel 本身拒绝的熔断入口才允许走降级路径。 */
+        boolean degraded() {
+            return degraded;
         }
     }
 
@@ -249,7 +263,7 @@ public interface SentinelOperations {
                 return new Active(async ? SphU.asyncEntry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT, 1, new Object[0])
                     : SphU.entry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT));
             } catch (BlockException blocked) {
-                throw new Rejected();
+                throw new Rejected(blocked instanceof DegradeException);
             }
         }
 
