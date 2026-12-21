@@ -60,23 +60,26 @@ public class BffSessionService {
         this.clock = clock;
     }
 
-    /** 生成独立的登录 Cookie、state 和 PKCE verifier。 */
+    /** 每次生成独立的登录 Cookie 和 state，仅为启用 PKCE 的登记生成 verifier。 */
     Mono<LoginRedirect> beginLogin() {
         return Mono.defer(() -> {
             String id = secret();
-            RedisBffSessionRepository.Login login = new RedisBffSessionRepository.Login(secret(), secret());
+            String verifier = properties.oauth().pkceEnabled() ? secret() : null;
+            RedisBffSessionRepository.Login login = new RedisBffSessionRepository.Login(secret(), verifier);
             return repository.createLogin(id, login).flatMap(saved -> saved
                     ? Mono.just(new LoginRedirect(id, oauth.loginUri(login)))
                     : Mono.error(failure(HttpStatus.SERVICE_UNAVAILABLE)));
         });
     }
 
-    /** 一次性核对浏览器事务，使用 IAM 响应建立新会话。 */
+    /** 一次性核对浏览器事务与当前登记的 PKCE 模式，再换码建立新会话。 */
     Mono<String> completeLogin(String id, String state, String code) {
         if (!isSecret(id) || !isSecret(state) || code == null || code.trim().isEmpty()) {
             return Mono.error(failure(HttpStatus.UNAUTHORIZED));
         }
         return repository.consumeLogin(id).filter(login -> equal(login.state(), state))
+                // 跨副本配置不一致时拒绝换码，不能把缺失的 verifier 当作降级许可。
+                .filter(login -> properties.oauth().pkceEnabled() ? isSecret(login.verifier()) : login.verifier() == null)
                 .switchIfEmpty(Mono.error(failure(HttpStatus.UNAUTHORIZED)))
                 .flatMap(login -> oauth.exchange(login, code)
                         .onErrorMap(OAuth2AuthorizationException.class, BffSessionService::oauthFailure))

@@ -20,6 +20,7 @@ package dev.macula.boot.starter.cloud.gateway.bff;
 import dev.macula.boot.starter.cloud.gateway.config.GatewayProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 
@@ -47,12 +48,43 @@ class BffAutoConfigurationTest {
                 .run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(BffProperties.class));
     }
 
+    /** 单入口省略开关时保留 S256，显式关闭也必须提供客户端密钥。 */
+    @Test
+    void bindsPkceOnlyForConfidentialClients() {
+        ReactiveWebApplicationContextRunner runner = new ReactiveWebApplicationContextRunner()
+                .withUserConfiguration(RegistrationConfiguration.class)
+                .withPropertyValues("macula.gateway.bff.enabled=true",
+                        "macula.gateway.bff.origin=https://app.example.test",
+                        "macula.gateway.bff.oauth.client-id=fixture",
+                        "macula.gateway.bff.oauth.authorization-uri=https://iam.example.test/authorize",
+                        "macula.gateway.bff.oauth.token-uri=https://iam.example.test/token");
+        ReactiveWebApplicationContextRunner confidential = runner
+                .withPropertyValues("macula.gateway.bff.oauth.client-secret=fixture-password");
+        confidential.run(context -> assertThat(context.getBean(BffProperties.class).oauth().pkceEnabled()).isTrue());
+        confidential.withPropertyValues("macula.gateway.bff.oauth.pkce-enabled=true")
+                .run(context -> assertThat(context.getBean(BffProperties.class).oauth().pkceEnabled()).isTrue());
+        confidential.withPropertyValues("macula.gateway.bff.oauth.pkce-enabled=false")
+                .run(context -> assertThat(context.getBean(BffProperties.class).oauth().pkceEnabled()).isFalse());
+        runner.withPropertyValues("macula.gateway.bff.oauth.pkce-enabled=false")
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasRootCauseMessage("Invalid Gateway BFF OAuth client registration"));
+    }
+
+    /**
+     * 单独验证 Boot 2.7 构造绑定，不依赖 Redis 或完整安全链。
+     * @since 5.0.28
+     */
+    @EnableConfigurationProperties(BffProperties.class)
+    static class RegistrationConfiguration {
+    }
+
     /** 公网 HTTP 和 HTTPS SPA 的内部 HTTP Token 服务不能通过启动校验。 */
     @Test
     void restrictsLocalHttpException() {
         BffProperties.OAuth oauth = new BffProperties.OAuth("fixture", "fixture-password",
                 URI.create("http://127.0.0.1:9010/oauth2/authorize"), URI.create("http://iam-local:9000/oauth2/token"),
                 new HashSet<>(Arrays.asList("profile")));
+        assertThat(oauth.pkceEnabled()).isTrue();
         BffProperties local = new BffProperties(true, URI.create("http://127.0.0.1:5900"), oauth, null, null,
                 null, "iam-local");
         assertThat(local.origin()).isEqualTo(URI.create("http://127.0.0.1:5900"));

@@ -170,7 +170,7 @@ public class RedisBffSessionRepository {
     }
 
     /**
-     * 浏览器登录期间保存的 state 和 PKCE verifier。
+     * 浏览器登录期间保存的 state 和可选的 PKCE verifier。
      * @since 5.0.27
      */
     static final class Login {
@@ -178,7 +178,7 @@ public class RedisBffSessionRepository {
         private final String state;
         private final String verifier;
 
-        /** 保存一次性授权请求的 state 和 verifier。 */
+        /** 沿用已有登录事务字段，关闭 PKCE 的登记将 verifier 置为 null。 */
         @JsonCreator
         Login(@JsonProperty("state") String state, @JsonProperty("verifier") String verifier) {
             this.state = state;
@@ -191,7 +191,7 @@ public class RedisBffSessionRepository {
             return state;
         }
 
-        /** 返回仅在服务端存放的 PKCE verifier。 */
+        /** 返回仅在服务端存放的 PKCE verifier，未启用时返回 null。 */
         @JsonProperty
         String verifier() {
             return verifier;
