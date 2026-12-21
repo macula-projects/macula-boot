@@ -71,7 +71,7 @@ public class BffOAuth2LoginHandlers {
         return authorizationRequest(login).getAuthorizationRequestUri();
     }
 
-    /** 使用服务器持有的 verifier 和固定回调地址交换授权码。 */
+    /** 按发起登录时的 PKCE 模式和固定回调地址交换授权码。 */
     Mono<OAuth2AccessTokenResponse> exchange(RedisBffSessionRepository.Login login, String code) {
         OAuth2AuthorizationResponse response = OAuth2AuthorizationResponse.success(code).state(login.state())
                 .redirectUri(registration.getRedirectUri()).build();
@@ -89,16 +89,21 @@ public class BffOAuth2LoginHandlers {
                 .timeout(Duration.ofSeconds(8));
     }
 
-    /** 组装统一的授权请求，将 verifier 仅存于请求属性和服务器事务中。 */
+    /** 授权跳转与换码共用同一事务，verifier 仅供服务端换码。 */
     private OAuth2AuthorizationRequest authorizationRequest(RedisBffSessionRepository.Login login) {
-        return OAuth2AuthorizationRequest.authorizationCode().clientId(registration.getClientId())
+        OAuth2AuthorizationRequest.Builder request = OAuth2AuthorizationRequest.authorizationCode()
+                .clientId(registration.getClientId())
                 .authorizationUri(registration.getProviderDetails().getAuthorizationUri())
-                .redirectUri(registration.getRedirectUri()).scopes(registration.getScopes()).state(login.state())
-                .attributes(attributes -> attributes.put(PkceParameterNames.CODE_VERIFIER, login.verifier()))
-                .additionalParameters(parameters -> {
-                    parameters.put(PkceParameterNames.CODE_CHALLENGE, challenge(login.verifier()));
-                    parameters.put(PkceParameterNames.CODE_CHALLENGE_METHOD, "S256");
-                }).build();
+                .redirectUri(registration.getRedirectUri()).scopes(registration.getScopes()).state(login.state());
+        if (login.verifier() != null) {
+            // Spring Security 依据此属性填写换码表单，兼容模式须完全省略该属性。
+            request.attributes(attributes -> attributes.put(PkceParameterNames.CODE_VERIFIER, login.verifier()));
+            request.additionalParameters(parameters -> {
+                parameters.put(PkceParameterNames.CODE_CHALLENGE, challenge(login.verifier()));
+                parameters.put(PkceParameterNames.CODE_CHALLENGE_METHOD, "S256");
+            });
+        }
+        return request.build();
     }
 
     /** 生成不带填充的 SHA-256 PKCE challenge。 */

@@ -19,6 +19,7 @@ package dev.macula.boot.starter.cloud.gateway.bff;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.net.URI;
 import java.time.Duration;
@@ -268,6 +269,7 @@ public final class BffProperties {
         private final URI authorizationUri;
         private final URI tokenUri;
         private final Set<String> scopes;
+        private final boolean pkceEnabled;
 
         /** 返回IAM 客户端 ID。 */
         public String clientId() {
@@ -294,9 +296,20 @@ public final class BffProperties {
             return scopes;
         }
 
+        /** 当前登记默认使用 S256，仅旧 OAuth 服务可显式关闭。 */
+        public boolean pkceEnabled() {
+            return pkceEnabled;
+        }
 
-        /** 校验客户端支持后端授权码交换。 */
+        /** 保留原构造入口，已有调用方继续使用 PKCE。 */
         public OAuth(String clientId, String clientSecret, URI authorizationUri, URI tokenUri, Set<String> scopes) {
+            this(clientId, clientSecret, authorizationUri, tokenUri, scopes, true);
+        }
+
+        /** 绑定 OAuth 登记，即使关闭 PKCE 也必须提供机密客户端凭据。 */
+        @ConstructorBinding
+        public OAuth(String clientId, String clientSecret, URI authorizationUri, URI tokenUri, Set<String> scopes,
+                @DefaultValue("true") boolean pkceEnabled) {
             scopes = scopes == null ? Collections.emptySet() : Collections.unmodifiableSet(new HashSet<>(scopes));
             if (clientId == null || clientId.trim().isEmpty() || clientSecret == null || clientSecret.trim().isEmpty()
                     || !isOAuthUri(authorizationUri, false) || !isOAuthUri(tokenUri, true) || scopes.contains("openid")) {
@@ -307,6 +320,7 @@ public final class BffProperties {
             this.authorizationUri = authorizationUri;
             this.tokenUri = tokenUri;
             this.scopes = scopes;
+            this.pkceEnabled = pkceEnabled;
         }
 
         /** HTTP 浏览器授权仅接收回环；内部 Token 服务还需由登记校验。 */

@@ -100,7 +100,7 @@ class BffGatewayIT {
             WebTestClient b = client(second);
             a.get().uri(BffProperties.SESSION).header(HttpHeaders.HOST, FIRST).exchange()
                     .expectStatus().isUnauthorized();
-            ResponseCookie session = login(a, b, iam, FIRST, BffProperties.LOGIN_COOKIE, BffProperties.SESSION_COOKIE);
+            ResponseCookie session = login(a, b, iam, FIRST, BffProperties.LOGIN_COOKIE, BffProperties.SESSION_COOKIE, true);
             assertThat(session.isHttpOnly()).isTrue();
             assertThat(session.isSecure()).isTrue();
             assertThat(session.getSameSite()).isEqualTo("Strict");
@@ -135,15 +135,15 @@ class BffGatewayIT {
         }
     }
 
-    /** 验证同一网关分别处理两个 SPA 的固定回调和 Redis 命名空间。 */
+    /** 验证同一网关可混用 S256 与非 PKCE 登记，并隔离固定回调和 Redis 会话。 */
     @Test
     void multiSpaKeepsSessionsAndCallbacksSeparate() throws Exception {
         try (Fixture iam = new Fixture(); ConfigurableApplicationContext gateway = gateway(iam, true)) {
             WebTestClient web = client(gateway);
             ResponseCookie first = login(web, web, iam, FIRST, "__Host-macula-bff-admin-login",
-                    "__Host-macula-bff-admin-session");
+                    "__Host-macula-bff-admin-session", true);
             ResponseCookie second = login(web, web, iam, SECOND, "__Host-macula-bff-portal-login",
-                    "__Host-macula-bff-portal-session");
+                    "__Host-macula-bff-portal-session", false);
             String firstCsrf = currentSession(web, FIRST, first);
             String secondCsrf = currentSession(web, SECOND, second);
             assertThat(firstCsrf).isNotEqualTo(secondCsrf);
@@ -157,27 +157,83 @@ class BffGatewayIT {
         }
     }
 
+    /** 错误 state、已消费事务和模式不匹配均不得换码，IAM 拒绝时也不降级重试。 */
+    @Test
+    void rejectsInvalidCallbacksWithoutPkceFallback() throws Exception {
+        try (Fixture iam = new Fixture(); ConfigurableApplicationContext first = gateway(iam, false);
+                ConfigurableApplicationContext second = gateway(iam, false, "--macula.gateway.bff.oauth.pkce-enabled=false")) {
+            WebTestClient secure = client(first);
+            WebTestClient legacy = client(second);
+            LoginAttempt invalid = authorize(legacy, iam, FIRST, BffProperties.LOGIN_COOKIE, false);
+            invalid.callback(legacy, BffSessionService.secret(), "fixture-code").expectStatus().isUnauthorized();
+            invalid.callback(legacy, invalid.state, "fixture-code").expectStatus().isUnauthorized();
+
+            LoginAttempt withoutPkce = authorize(legacy, iam, FIRST, BffProperties.LOGIN_COOKIE, false);
+            withoutPkce.callback(secure, withoutPkce.state, "fixture-code").expectStatus().isUnauthorized();
+            LoginAttempt withPkce = authorize(secure, iam, FIRST, BffProperties.LOGIN_COOKIE, true);
+            withPkce.callback(legacy, withPkce.state, "fixture-code").expectStatus().isUnauthorized();
+            assertThat(iam.exchanges.get()).isZero();
+
+            LoginAttempt rejected = authorize(secure, iam, FIRST, BffProperties.LOGIN_COOKIE, true);
+            rejected.callback(secure, rejected.state, "rejected-code").expectStatus().isUnauthorized();
+            assertThat(iam.exchanges.get()).isEqualTo(1);
+        }
+    }
+
     /** 走浏览器可见的授权跳转，回调可以由另一 Gateway 实例处理。 */
     private ResponseCookie login(WebTestClient start, WebTestClient finish, Fixture iam, String host,
-            String loginName, String sessionName) {
+            String loginName, String sessionName, boolean pkce) {
+        LoginAttempt attempt = authorize(start, iam, host, loginName, pkce);
+        EntityExchangeResult<byte[]> result = attempt.callback(finish, attempt.state, "fixture-code")
+                .expectStatus().isSeeOther().expectHeader().location("https://" + host + "/").expectBody().returnResult();
+        ResponseCookie session = result.getResponseCookies().getFirst(sessionName);
+        assertThat(session).isNotNull();
+        return session;
+    }
+
+    /** 检查浏览器可见参数，仅允许启用 PKCE 的入口发出 S256 挑战。 */
+    private LoginAttempt authorize(WebTestClient start, Fixture iam, String host, String loginName, boolean pkce) {
         EntityExchangeResult<byte[]> redirect = start.get().uri(BffProperties.LOGIN).header(HttpHeaders.HOST, host)
                 .exchange().expectStatus().isSeeOther().expectBody().returnResult();
         URI authorization = redirect.getResponseHeaders().getLocation();
         Map<String, String> query = UriComponentsBuilder.fromUri(authorization).build().getQueryParams().toSingleValueMap();
-        assertThat(query.get("code_challenge_method")).isEqualTo("S256");
-        iam.challenge.set(query.get("code_challenge"));
+        assertThat(query).doesNotContainKeys("code_verifier", "client_secret");
+        assertThat(query.get("state")).isNotBlank();
+        if (pkce) {
+            assertThat(query.get("code_challenge_method")).isEqualTo("S256");
+            assertThat(query.get("code_challenge")).isNotBlank();
+        } else {
+            assertThat(query).doesNotContainKeys("code_challenge", "code_challenge_method");
+        }
         String callback = UriUtils.decode(query.get("redirect_uri"), StandardCharsets.UTF_8);
         assertThat(callback).isEqualTo("https://" + host + BffProperties.CALLBACK);
-
+        iam.authorization.set(query);
         ResponseCookie cookie = redirect.getResponseCookies().getFirst(loginName);
         assertThat(cookie).isNotNull();
-        EntityExchangeResult<byte[]> result = finish.get().uri(BffProperties.CALLBACK
-                + "?code=fixture-code&state=" + query.get("state")).header(HttpHeaders.HOST, host)
-                .cookie(loginName, cookie.getValue()).exchange().expectStatus().isSeeOther()
-                .expectHeader().location("https://" + host + "/").expectBody().returnResult();
-        ResponseCookie session = result.getResponseCookies().getFirst(sessionName);
-        assertThat(session).isNotNull();
-        return session;
+        return new LoginAttempt(host, cookie, query.get("state"));
+    }
+
+    /**
+     * 保留浏览器收到的临时 Cookie 和 state，允许模拟跨实例回调与重放。
+     * @since 5.0.28
+     */
+    private static final class LoginAttempt {
+        private final String host;
+        private final ResponseCookie cookie;
+        private final String state;
+
+        /** 记录本次授权的浏览器上下文。 */
+        LoginAttempt(String host, ResponseCookie cookie, String state) {
+            this.host = host;
+            this.cookie = cookie;
+            this.state = state;
+        }
+
+        /** 携带当前登录 Cookie 向指定网关提交回调。 */
+        WebTestClient.ResponseSpec callback(WebTestClient web, String suppliedState, String code) {
+            return web.get().uri(BffProperties.CALLBACK + "?code=" + code + "&state=" + suppliedState)
+                    .header(HttpHeaders.HOST, host).cookie(cookie.getName(), cookie.getValue()).exchange();
+        }
     }
 
     /** SPA 只收到用户及 CSRF 值。 */
@@ -223,9 +279,9 @@ class BffGatewayIT {
         assertThat(JSONUtil.parseObj(plain).getStr("user")).isEqualTo("fixture-user");
     }
 
-    /** 启动完整 WebFlux Gateway，配置独立 Redis、实际路由和临时 JWT 私钥。 */
+    /** 启动连接隔离 Redis 的 WebFlux Gateway，可按实例覆盖登录配置。 */
     @SuppressWarnings("unchecked")
-    private ConfigurableApplicationContext gateway(Fixture iam, boolean multi) throws Exception {
+    private ConfigurableApplicationContext gateway(Fixture iam, boolean multi, String... overrides) throws Exception {
         String app = "bff-test-" + UUID.randomUUID();
         Path store = temporary.resolve("signing.jks");
         if (!store.toFile().exists()) {
@@ -254,9 +310,11 @@ class BffGatewayIT {
         if (multi) {
             registration(options, iam, ".clients.admin", FIRST, "admin");
             registration(options, iam, ".clients.portal", SECOND, "portal");
+            options.add("--macula.gateway.bff.clients.portal.oauth.pkce-enabled=false");
         } else {
             registration(options, iam, "", FIRST, "fixture");
         }
+        Collections.addAll(options, overrides);
         ConfigurableApplicationContext context = new SpringApplicationBuilder(Gateway.class).web(WebApplicationType.REACTIVE)
                 .run(options.toArray(new String[0]));
         RedisTemplate<String, Object> redis = (RedisTemplate<String, Object>) context.getBean("sysRedisTemplate");
@@ -333,7 +391,8 @@ class BffGatewayIT {
      */
     private static final class Fixture implements AutoCloseable {
         private final HttpServer server;
-        private final AtomicReference<String> challenge = new AtomicReference<>();
+        private final AtomicReference<Map<String, String>> authorization = new AtomicReference<>();
+        private final AtomicInteger exchanges = new AtomicInteger();
         private final AtomicInteger refreshes = new AtomicInteger();
 
         /** 在随机回环端口启动模拟端点。 */
@@ -350,13 +409,22 @@ class BffGatewayIT {
             return "http://127.0.0.1:" + server.getAddress().getPort();
         }
 
-        /** 验证授权码请求带有与浏览器挑战匹配的 verifier。 */
+        /** 校验机密客户端身份和回调，旧服务严格拒绝包含 verifier 的换码表单。 */
         private void token(HttpExchange exchange) throws IOException {
             Map<String, String> form = form(exchange);
             if ("authorization_code".equals(form.get("grant_type"))) {
-                String verifier = form.getOrDefault("code_verifier", "");
-                String derived = Base64.getUrlEncoder().withoutPadding().encodeToString(DigestUtil.sha256(verifier));
-                if (!derived.equals(challenge.get()) || !"fixture-code".equals(form.get("code"))) {
+                exchanges.incrementAndGet();
+                Map<String, String> request = authorization.get();
+                String credentials = request.get("client_id") + ":fixture-password";
+                String basic = "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+                String redirect = UriUtils.decode(request.get("redirect_uri"), StandardCharsets.UTF_8);
+                String challenge = request.get("code_challenge");
+                String verifier = form.get("code_verifier");
+                boolean validPkce = challenge == null ? !form.containsKey("code_verifier")
+                        : verifier != null && challenge.equals(Base64.getUrlEncoder().withoutPadding()
+                                .encodeToString(DigestUtil.sha256(verifier)));
+                if (!validPkce || !basic.equals(exchange.getRequestHeaders().getFirst(HttpHeaders.AUTHORIZATION))
+                        || !redirect.equals(form.get("redirect_uri")) || !"fixture-code".equals(form.get("code"))) {
                     send(exchange, 400, "{\"error\":\"invalid_grant\"}");
                     return;
                 }

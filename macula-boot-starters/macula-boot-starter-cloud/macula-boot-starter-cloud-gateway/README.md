@@ -293,7 +293,9 @@ BFF 会话经过认证后，原有 `macula.gateway.security.ignore-urls` 继续�
 
 每个 SPA 独立发布。入口代理在同一 HTTPS Origin 提供页面，并把 `/bff/` 端点和业务 API 请求转给同一 Gateway。代理保留公开 `Host`（含非默认端口）和 Gateway 路由使用的业务路径，并清理客户端传入的 `Forwarded` 和 `X-Forwarded-*`。Gateway 根据 `Host` 选择登记，从登记的 Origin 构造回调和登录回跳。TLS 可在入口代理终止。
 
-在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为每个 SPA 在 IAM 登记支持授权码、PKCE S256 和刷新授权的机密客户端。BFF 使用 `client_secret_basic` 和客户端获准的 OAuth Scope。
+在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为每个 SPA 在 IAM 登记支持授权码和刷新授权的机密客户端。BFF 使用 `client_secret_basic` 和客户端获准的 OAuth Scope，默认启用 PKCE S256。
+
+仅当旧 OAuth 服务不支持 PKCE 时，将单入口的 `macula.gateway.bff.oauth.pkce-enabled` 或指定入口的 `macula.gateway.bff.clients.<name>.oauth.pkce-enabled` 设为 `false`。此时授权跳转省略 `code_challenge` 和 `code_challenge_method`，换码省略 `code_verifier`。网关仍校验登录 Cookie 和一次性 `state`，仍须配置客户端密钥。这些校验无法替代 PKCE 对授权码注入的防护，网关不会在换码失败后自动降级。
 
 #### 单 SPA 配置
 
@@ -310,6 +312,7 @@ macula:
       oauth:
         client-id: orders-web
         client-secret: ${BFF_CLIENT_SECRET}
+        pkce-enabled: true  # 默认值，仅对不支持 PKCE 的旧服务设为 false
         authorization-uri: https://iam.example.com/oauth2/authorize
         token-uri: https://iam.example.com/oauth2/token
 ```
@@ -358,6 +361,8 @@ macula:
 多 SPA 模式为每条登记使用独立的登录和会话 Cookie，例如 `__Host-macula-bff-admin-login` 和 `__Host-macula-bff-admin-session`。浏览器会向同一主机的不同端口发送匹配该主机的 Cookie。Gateway 只读写当前登记的 Cookie，业务转发时移除整个 Cookie 头。需要浏览器主机级隔离的部署为各 SPA 使用独立主机名。
 
 Gateway 副本使用同一个网关 Redis 和同一套 BFF 登记。Redis 按公开 Origin 与 OAuth `client-id` 隔离各登记。从单 SPA 切换至多 SPA 后用户需重新登录。更改登记名、客户端或 Origin 后亦需重新登录。完成所有副本配置切换后再开放第二个 SPA。
+
+先升级所有副本，再按登记切换 PKCE。登录与回调使用的 PKCE 模式不一致时，网关返回 `401`，用户需重新登录。已建立的会话不受开关影响。回退到仅支持 PKCE 的版本前，先恢复默认配置并等待 5 分钟，让未完成的登录事务过期。
 
 #### 本地 HTTP 调试
 
