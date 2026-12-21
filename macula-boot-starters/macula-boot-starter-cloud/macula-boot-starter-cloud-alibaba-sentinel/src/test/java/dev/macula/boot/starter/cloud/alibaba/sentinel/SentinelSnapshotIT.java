@@ -44,6 +44,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -55,6 +56,46 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * @since 6.1.0
  */
 class SentinelSnapshotIT {
+    /** 同名入站、受限调用和自定义埋点不能混入下游完成数，异步调用在退出时只记录一次。 */
+    @Test
+    void reportsOnlyCompletedOutboundCalls() throws Exception {
+        String name = "http.snapshot.departments";
+        var saved = FlowRuleManager.getRules();
+        try (var endpoint = new SentinelSnapshotEndpoint(new MockEnvironment(), false, false)) {
+            SphU.entry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT).exit();
+            SphU.entry(name, ResourceTypeConstants.COMMON_WEB, EntryType.IN).exit();
+            var async = SphU.asyncEntry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT, 1, new Object[0]);
+            assertThat(calls(endpoint, name)).containsEntry("successCount", "1").containsEntry("exceptionCount", "0");
+            Tracer.traceEntry(new IllegalArgumentException("private-error"), async);
+            CompletableFuture.runAsync(() -> async.exit()).join();
+            var totals = calls(endpoint, name);
+            assertThat(totals).containsEntry("successCount", "1").containsEntry("exceptionCount", "1")
+                .containsOnlyKeys("successCount", "exceptionCount", "lastCompletedAt", "lastDurationMs");
+            assertThat((long) totals.get("lastCompletedAt")).isPositive();
+            assertThat((long) totals.get("lastDurationMs")).isNotNegative();
+            FlowRuleManager.loadRules(List.of(new FlowRule(name).setCount(0)));
+            assertThatThrownBy(() -> SphU.entry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT).exit())
+                .isInstanceOf(FlowException.class);
+            assertThat(calls(endpoint, name)).isEqualTo(totals);
+            SphU.entry("snapshot.custom").exit();
+            assertThat(resource(endpoint, "snapshot.custom")).doesNotContainKey("calls");
+            assertThat(endpoint.snapshot().toString()).doesNotContain("private-error");
+        } finally {
+            FlowRuleManager.loadRules(saved);
+        }
+        try (var endpoint = new SentinelSnapshotEndpoint(new MockEnvironment(), false, false)) {
+            assertThat(resource(endpoint, name)).doesNotContainKey("calls");
+            SphU.entry(name, ResourceTypeConstants.COMMON_WEB, EntryType.OUT).exit();
+            assertThat(calls(endpoint, name)).containsEntry("successCount", "1").containsEntry("exceptionCount", "0");
+        }
+    }
+
+    /** 读取单个资源的下游统计，避免数值被 JSON 序列化测试提前转换。 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> calls(SentinelSnapshotEndpoint endpoint, String name) {
+        return (Map<String, Object>) resource(endpoint, name).get("calls");
+    }
+
     /** 普通与热点流控按受限请求数分资源累计，读取快照和规则撤回都不重置计数。 */
     @Test
     void countsFlowBlocksByResource() throws BlockException {
@@ -93,6 +134,8 @@ class SentinelSnapshotIT {
             FlowRuleManager.loadRules(List.of(new FlowRule(name).setCount(0)));
             assertThatThrownBy(() -> SphU.entry(name).exit()).isInstanceOf(FlowException.class);
             assertThat(resource(endpoint, name)).containsKey("blockQps").doesNotContainKey("flowBlocked");
+            SphU.entry("http.snapshot.noObserver", ResourceTypeConstants.COMMON_WEB, EntryType.OUT).exit();
+            assertThat(resource(endpoint, "http.snapshot.noObserver")).doesNotContainKey("calls");
         } finally {
             FlowRuleManager.loadRules(previous);
         }

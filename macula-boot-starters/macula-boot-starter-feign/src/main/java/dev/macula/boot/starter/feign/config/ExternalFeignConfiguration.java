@@ -31,6 +31,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.cloud.openfeign.clientconfig.FeignClientConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Scope;
@@ -39,6 +40,7 @@ import org.springframework.http.MediaType;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -74,6 +76,11 @@ public class ExternalFeignConfiguration {
     public interface Protection {
         /** 仅传递操作名与一次调用，不暴露请求参数。 */
         Object invoke(String operation, Call call) throws Throwable;
+
+        /** 仅在目标与声明一致时附带方法身份，旧策略继续按原签名执行。 */
+        default Object invoke(String operation, Method method, Call call) throws Throwable {
+            return invoke(operation, call);
+        }
     }
 
     /**
@@ -165,7 +172,10 @@ public class ExternalFeignConfiguration {
                     if (operation == null || !ExternalFeignClient.validOperation(operation.value())) {
                         throw new IllegalArgumentException("Missing or invalid external operation");
                     }
-                    guarded.put(method, args -> invoke(protection, operation.value(), () -> handler.invoke(args)));
+                    var client = method.getDeclaringClass().getAnnotation(FeignClient.class);
+                    Method fixed = client != null && target.type() == method.getDeclaringClass()
+                        && target instanceof Target.HardCodedTarget<?> && client.url().equals(target.url()) ? method : null;
+                    guarded.put(method, args -> invoke(protection, operation.value(), fixed, () -> handler.invoke(args)));
                 }
             });
             return new InvocationHandlerFactory.Default().create(target, guarded);
@@ -173,9 +183,9 @@ public class ExternalFeignConfiguration {
     }
 
     /** 即使没有治理组件，也不向上保留包含 URL、请求对象或供应商原文的异常。 */
-    private Object invoke(Protection protection, String operation, Call call) throws Throwable {
+    private Object invoke(Protection protection, String operation, Method method, Call call) throws Throwable {
         try {
-            return protection.invoke(operation, call);
+            return protection.invoke(operation, method, call);
         } catch (ExternalFeignException failure) {
             throw failure;
         } catch (Exception failure) {

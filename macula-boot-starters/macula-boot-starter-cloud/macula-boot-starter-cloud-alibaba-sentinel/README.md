@@ -20,15 +20,34 @@
 
 `spring.cloud.sentinel.enabled=false` 时不装配快照。仅在检测到 Sentinel 请求来源解析器 Bean 时声明来源控制能力，网关规则需注册 SentinelGatewayFilter。返回应用名、激活环境、支持类型、规范化规则摘要及最多 256 个资源的通过量、阻断量、异常量、平均耗时和观测到的断路器状态。每类超过 1024 条规则时省略摘要并标记截断。未观测到状态变化并不表示熔断器已恢复。配置中心写入结果与运行摘要独立核对。
 
+已识别的下游资源可以附带 `resources[].calls`。快照端点注册后，每次放行并完成的出站调用计一次。未被 Sentinel 记录为异常的计入 `successCount`，其余计入 `exceptionCount`。次数用十进制字符串表示，两者之和为已完成请求数。业务返回码的含义由各适配器决定。限流、熔断等被阻断的请求和熔断后的 Mock 不计入下游调用。
+
+`lastCompletedAt` 为最近一次完成时的 Unix 毫秒时间戳，`lastDurationMs` 为同一次调用的毫秒耗时。快照读取和 QPS 窗口滚动均不清零，实例或端点重建后重新统计。没有观测到完成事件、计数资源达到上限或回调不可用时省略 `calls`。不存储请求和响应内容，也不读取历史日志。
+
 `resources[].flowBlocked` 是当前实例自快照端点注册回调以来，按资源累计的限流请求数（`long`）。普通流控、热点参数和网关流控按 Sentinel 的请求数 `count` 累加，熔断、来源控制和系统保护不计入。读取快照或撤回规则不会清零，端点重建后重新累计。回调可用且未观测到限流时返回 `0`，旧版本或回调不可用时省略字段。总阻断速率 `blockQps` 包含多种阻断原因，不能用来推算限流次数。
 
 `bindingDigests` 仅用于核对标准 JSON 规则订阅。它按规则类型返回已装配 Nacos 数据源的目标摘要，不包含地址、账号、密码或规则原文。同类型重复绑定、自定义路径等无法确认的目标不提供证据。订阅与规则加载分开核验，空规则集的摘要不能证明已经订阅。
 
 运行资源因敏感名称被过滤或超过 256 条时，`resourcesTruncated` 为真。`catalogTruncated` 单独表示声明目录不完整。二者只影响可见资源范围。每类规则超过 1024 条时，`ruleDigests` 省略该类摘要，空规则集仍提供摘要。为兼容旧治理服务，`truncated` 继续表示运行资源未完全展示或有规则摘要缺失。
 
-每条运行资源保留原名，新增 `entryType`、`resourceType` 和 `metadata`。仅有 OUT 方向或证据冲突时归为 UNKNOWN。系统采样 `system` 提供 CPU 比例、Load、入口 QPS、并发和平均耗时（毫秒），不支持的值为空。静态声明 `declarations` 最多 256 条，`catalogTruncated` 表示目录不完整。只检查已注册的 OpenFeign 逻辑服务模板和单例的 `@SentinelResource`，不发起调用。请使用静态资源名，禁止把实参、密钥或物理地址放入资源名。
+每条运行资源保留原名，新增 `entryType`、`resourceType` 和 `metadata`。仅有 OUT 方向或证据冲突时归为 UNKNOWN。系统采样 `system` 提供 CPU 比例、Load、入口 QPS、并发和平均耗时（毫秒），不支持的值为空。静态声明 `declarations` 最多 256 条，`catalogTruncated` 表示目录不完整。检查已注册的 Feign 模板和单例的 `@SentinelResource`，不发起调用。请使用静态资源名，禁止把实参、密钥或物理地址放入资源名。
+
+接入 `SentinelResourceProofProvider` 时，快照可以附带 `verifiedNames`（已核实绑定的声明名）和 `webMapping`（MVC 方法与路径模板、方法前缀、上下文及转发模式）。各自最多 256 项，仅用于治理端核对首次请求前的普通限流和熔断目标。没有适配器或无法核实时省略相应信息。静态声明不会创建统计节点，也不会提供热点参数或来源访问控制的依据。
 
 应用可以声明一个 `SentinelResourceMetadataProvider` 单例，为自定义埋点补充实际传给 Sentinel 的参数索引。例如 `SphU.entry("reserve", EntryType.OUT, 1, sku)` 对应的提供者返回 `List.of(new SentinelResourceMetadata("reserve", SentinelResourceMetadata.Kind.CUSTOM, "SphU", null, null, null, List.of(0)))`。声明本身无法证明资源运行或规则触发，参数下标从 0 开始。
+
+### HTTP 入口拒绝
+
+Alibaba MVC 与 Alibaba SCG Starter 仅在各自的原生入口回调中返回 UTF-8 的 JSON `Result`。响应的 `success` 为 `false`，`msg` 来自 `ApiResultCode`，不含资源名、规则、参数或异常详情。
+
+| 拒绝原因 | HTTP | code |
+| --- | --- | --- |
+| 频率、并发、热点参数、网关流控 | 429 | `C0401` |
+| 熔断降级、系统保护 | 503 | `C0402` |
+| 来源访问控制 | 403 | `A0301` |
+| 其他 Sentinel 拒绝 | 503 | `99999` |
+
+原先通过 HTTP 200 读取失败结果的调用方，应先兼容非 2xx 的错误分支，再升级服务。判定限流、降级时同时检查 HTTP 状态和业务码。认证、业务错误、出站请求和非 HTTP 适配器保持原处理，不按状态码重写响应。
 
 ### 业务调用保护
 
@@ -81,6 +100,49 @@ config.setPrefix("http.");
 config.setExtractor(request -> "legacy.read");
 var client = new SentinelApacheHttpClientBuilder(config).build();
 ```
+
+#### 第三方只读接口的熔断模拟响应
+
+默认没有任何操作允许返回模拟值。应用必须先确认外部查询只用于读取，静态响应不会影响身份、权限、风控、交易、消息发送或数据同步。可以按只读客户端接入，也可以沿用单个操作的字段契约。同一资源重复登记时关闭本应用的模拟能力。SDK 缺失、未启用 Sentinel 或没有可核实的订阅时保持原拒绝路径。
+
+例如为固定的外部状态查询声明一个布尔字段。调用时用外部专用工厂 `factory.external("stock.read")`，请求 URI 与契约完全一致。动态地址、查询参数、带请求体的请求以及普通 `factory.create` 客户端不会命中。
+
+```java
+@Bean
+SentinelMockContract stockRead() {
+    var available = new SentinelMockDocument.Field("boolean", null, null, null);
+    return SentinelMockContract.restClient("stock.read", URI.create("https://supplier.example/stock"),
+        "v1", Map.of("available", available));
+}
+```
+
+第三方 Feign 可改用下面的声明。只登记目标为固定 HTTPS 站点、使用 `ExternalFeignConfiguration` 的无参 GET，方法必须携带唯一的 `@ExternalOperation("stock.read")`，返回具体业务类型。应用提供的构造器只能从已校验字段构造结果，不能调用网络或产生写入。两种示例只能选择一个。
+
+```java
+@Bean
+SentinelMockContract stockRead() throws NoSuchMethodException {
+    var available = new SentinelMockDocument.Field("boolean", null, null, null);
+    return SentinelMockContract.feign(SupplierApi.class.getMethod("read"), "v1", Map.of("available", available),
+        node -> new Stock(node.get("available").booleanValue()));
+}
+```
+
+第三方只读查询可以用一个 Bean 返回 `SentinelMockContract.jsonQueries(CatalogQueries.class, StockQueries.class)`。框架从已有 `@ExternalOperation`、HTTPS 模板和 `JsonNode` 签名生成绑定，无需逐方法配置 Bean 或预置返回值。按客户端实际职责登记查询，包含授权范围查询（如 `feishu.scopes`）。框架不根据操作名推断用途。GET 沿用 v1，读取类 POST 要求单个 `@RequestBody Map`，使用专用版本 `query-post-v1`。框架只检查签名，不上报参数或读取请求体。每个调用仍经下方统一入口交给业务先处理。
+
+对于固定 HTTPS 站点返回 Jackson `JsonNode` 的 GET，可以用 `SentinelMockContract.feignJson(method, "v1")` 登记。只允许显式命名的路径变量、查询参数和 Authorization 头。声明了 Feign fallback 或 fallbackFactory 的客户端不适用。启用该模式还需要唯一且使用同一注册表的 ExternalFeign 保护器。
+
+```java
+return SentinelExternalFeignAdapter.withJsonFallback("vendor.users", () -> readWithBusinessHandling());
+```
+
+把已有的 try/catch 放在 `readWithBusinessHandling` 内。业务降级结果（含 null）和转换后的业务异常优先。只有同名操作的原始熔断拒绝传出时才尝试兜底。直接调用 Feign 仍抛出原分类异常。框架不会推断外层调用栈上的 catch。每次返回独立对象。涉及正式同步时，须在每页解析或复制前检查 `SentinelMockContract.isMock(response)`，命中立即终止整批。
+
+- 只有真实的 Sentinel 熔断拒绝会尝试返回静态值。流量限制、业务异常、真实 HTTP 错误、连接失败和半开探测仍执行原有处理。RestClient 返回固定 JSON 200，Feign 按方法类型校验返回值。两者都不增加向对端的请求或探测次数。
+- 从已运行的 Nacos 熔断订阅复用连接参数，独立监听同一命名空间的 `SENTINEL_GROUP / <应用名>-degrade-mocks`。此后缀保留给模拟配置。回调先失效，再从服务端复核。每 2 秒检查连接和绑定，正常时每 30 秒复核远端内容。断连被检测到后停用，不能依靠离线文件启动。更换物理目标后须重启应用。业务请求不访问治理服务和 Nacos。
+- 在应用治理中维护独立的 JSON 数组。字段表单每项只允许 `resource`、`version`、`degradeDigest`、`response`。整份最多 64 KiB、64 项，单项序列化后最多 8 KiB、16 个字段。布尔值用 `boolean`，安全整数用 `integer` 和上下界，枚举字符串用 `string` 和常量列表。字段必须与声明完全相符。禁止脚本、表达式、地址、凭据和动态类型。
+- JSON 模式另有 `"format":"json"`。同样受文档和单项字节限制，响应为静态对象，容器深度最多 4 层、每个对象最多 32 个键、每个数组最多 64 项。可用普通文本、安全整数、布尔值和 null。请求参数不会参与构造。
+- 快照中的 `mock.jsonFormatVersion=2` 表示允许 `auth_org_scopes` 等正常业务字段和普通消息。仍会检查凭据和可执行内容。混部时只发布所有实例都能读取的内容，回退旧版前先恢复旧版兼容的返回文件。
+- 原生熔断规则按整份文件的规范化摘要绑定，变化时停用，恢复原摘要可能重新启用。删除条目或使用空数组撤销。独立管理端口仅在可信订阅存在时显示 `mock` 的契约、绑定与文件摘要、启用资源、实例累计命中，不提供正文、方法参数或实际地址。
 
 #### gRPC 和 Dubbo
 

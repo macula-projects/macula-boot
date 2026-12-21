@@ -34,11 +34,15 @@ import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
@@ -56,6 +60,9 @@ final class SentinelResourceIntrospector {
     private static final Pattern ID = Pattern.compile("[\\p{L}_][\\p{L}\\d_:.#/$-]{0,191}");
     private static final Pattern DYNAMIC = Pattern.compile("(?i)(?:^|/)(?:\\d+|[a-f0-9-]{24,}|[A-Za-z0-9_-]{40,})(?:/|$)");
     private final Map<String, SentinelResourceMetadata> declarations = new LinkedHashMap<>();
+    private final Set<String> verified = new LinkedHashSet<>();
+    private final Set<String> declared = new HashSet<>();
+    private SentinelResourceProofProvider proof;
     private boolean truncated;
     private boolean dubbo;
     private Adapters adapters;
@@ -124,6 +131,12 @@ final class SentinelResourceIntrospector {
 
     /** 单例就绪后只扫描一次。读取已注册类型和已实例化的单例，绝不创建 Feign 代理。 */
     SentinelResourceIntrospector(ConfigurableListableBeanFactory beans) {
+        this(beans, null);
+    }
+
+    /** 仅在受保护的管理快照中核对绑定。兼容旧的静态发现入口。 */
+    SentinelResourceIntrospector(ConfigurableListableBeanFactory beans, SentinelResourceProofProvider proof) {
+        this.proof = proof;
         dubbo = ClassUtils.isPresent("com.alibaba.csp.sentinel.adapter.dubbo3.SentinelDubboConsumerFilter", beans.getBeanClassLoader());
         boolean feign = ClassUtils.isPresent("org.springframework.cloud.openfeign.FeignClient", beans.getBeanClassLoader())
             && ClassUtils.isPresent("org.springframework.web.bind.annotation.RequestMapping", beans.getBeanClassLoader());
@@ -172,7 +185,14 @@ final class SentinelResourceIntrospector {
                 ReflectionUtils.doWithMethods(ClassUtils.getUserClass(type), method -> {
                     var tag = method.getDeclaredAnnotation(SentinelResource.class);
                     if (tag != null && !tag.value().isBlank()) {
-                        register(new SentinelResourceMetadata(tag.value(), Kind.CUSTOM, "SentinelResource", null, null, null, List.of()));
+                        var entry = new SentinelResourceMetadata(tag.value(), Kind.CUSTOM, "SentinelResource", null, null, null, List.of());
+                        int flags = method.getModifiers();
+                        if (Modifier.isPublic(flags) && !Modifier.isStatic(flags) && !Modifier.isFinal(flags)) {
+                            registerBound(ClassUtils.getUserClass(type), entry);
+                        } else {
+                            // 同一类上其他方法存在切面，不能证明这个方法也能被 Spring 代理。
+                            register(entry);
+                        }
                     }
                 }, ReflectionUtils.USER_DECLARED_METHODS);
             }
@@ -331,7 +351,53 @@ final class SentinelResourceIntrospector {
             null, web ? method(name) : null, web ? path(name) : null, List.of());
     }
 
-    /** 声明与运行证据分开，未观测的条目不能直接创建规则。 */
+    /** 声明身份有歧义时不能用一次成功核实覆盖其他来源。 */
+    private void registerBound(Class<?> type, SentinelResourceMetadata entry) {
+        register(entry);
+        String name = entry.name();
+        if (proof == null || !entry.equals(declarations.get(name))) {
+            return;
+        }
+        if (!declared.add(name)) {
+            verified.remove(name);
+        } else {
+            try {
+                if (proof.supports(type, name)) {
+                    verified.add(name);
+                }
+            } catch (RuntimeException | LinkageError ignored) {
+                // 任一声明核验失败不能影响其他方法的发现。
+            }
+        }
+    }
+
+    /** 核实信息不包含未通过安全过滤的声明名，也不赋予热点或来源控制能力。 */
+    List<String> verifiedNames() {
+        return verified.stream().filter(name -> declarations.get(name).kind() != Kind.UNKNOWN).toList();
+    }
+
+    /** 只输出方法与安全的 Controller 路径模板，禁止物理地址、查询串和请求参数。 */
+    SentinelResourceProofProvider.Web webMapping() {
+        if (proof == null) {
+            return null;
+        }
+        SentinelResourceProofProvider.Web web;
+        try {
+            web = proof.web();
+        } catch (RuntimeException | LinkageError ignored) {
+            // 可选扩展异常只关闭该类预配，仍然提供运行时监控。
+            return null;
+        }
+        if (web == null || web.contextPath() == null || !web.contextPath().isEmpty() && !safePath(web.contextPath())) {
+            return null;
+        }
+        var endpoints = web.endpoints().stream().filter(name -> name != null && name.matches("[A-Z]{3,7}:/.*")
+            && safePath(path(name))).distinct().limit(LIMIT).toList();
+        return endpoints.isEmpty() ? null : new SentinelResourceProofProvider.Web(endpoints, web.methodPrefix(),
+            web.contextPath(), web.forwarded());
+    }
+
+    /** 静态声明供展示，是否可预配另按全部实例的绑定信息决定。 */
     Collection<SentinelResourceMetadata> candidates() {
         return List.copyOf(declarations.values());
     }
@@ -366,7 +432,7 @@ final class SentinelResourceIntrospector {
                 String path = (client.path() + "/" + route.path()[0]).replaceAll("/+", "/");
                 String verb = route.method()[0].name();
                 String key = verb + ":http://" + client.name() + path;
-                catalog.register(new SentinelResourceMetadata(key, Kind.OUTBOUND, "OpenFeign", client.name(), verb, path, List.of()));
+                catalog.registerBound(type, new SentinelResourceMetadata(key, Kind.OUTBOUND, "OpenFeign", client.name(), verb, path, List.of()));
             }
         }
     }
@@ -401,7 +467,7 @@ final class SentinelResourceIntrospector {
                         + (suffix.startsWith("/") ? suffix : "/" + suffix);
                     apis = List.of(new ExternalApi("HTTPS", route.method()[0].name(), path));
                 }
-                catalog.register(new SentinelResourceMetadata("http." + operation.value(), Kind.OUTBOUND,
+                catalog.registerBound(type, new SentinelResourceMetadata("http." + operation.value(), Kind.OUTBOUND,
                     "ExternalFeign", null, null, null, List.of(), apis));
             }
         }

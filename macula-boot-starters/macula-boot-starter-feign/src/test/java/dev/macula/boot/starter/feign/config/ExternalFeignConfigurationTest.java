@@ -62,6 +62,19 @@ class ExternalFeignConfigurationTest {
         String redirect(URI uri);
     }
 
+    /** 新重载的默认实现保留原来的函数式策略，只执行一次。 */
+    @Test
+    void preservesCustomProtection() throws Throwable {
+        var calls = new AtomicInteger();
+        ExternalFeignConfiguration.Protection legacy = (operation, call) -> {
+            assertThat(operation).isEqualTo("fixture.read");
+            calls.incrementAndGet();
+            return call.execute();
+        };
+        assertThat(legacy.invoke("fixture.read", Api.class.getMethod("read", String.class), () -> "ok")).isEqualTo("ok");
+        assertThat(calls).hasValue(1);
+    }
+
     /** 在默认配置中即拦截越界目标并裁剪连接异常。 */
     @Test
     void rejectsDynamicTargetsAndSanitizesTransportFailure() {

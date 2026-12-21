@@ -17,6 +17,7 @@
 
 package dev.macula.boot.starter.cloud.alibaba.sentinel;
 
+import com.alibaba.csp.sentinel.Constants;
 import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiDefinition;
 import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPathPredicateItem;
 import com.alibaba.csp.sentinel.adapter.gateway.common.api.ApiPredicateItem;
@@ -81,6 +82,7 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
     private static final String API_GROUP = "gw-api-group";
     private static final JsonMapper JSON = JsonMapper.builder().enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build();
 
+    private final Supplier<Map<String, Object>> mock;
     private final String observer = "macula-" + UUID.randomUUID();
     private final Map<DegradeRule, String> states = new ConcurrentHashMap<>();
 
@@ -90,10 +92,11 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
     private final boolean gateway;
     private final boolean paramFlow;
     private final SentinelFlowCounter flowCounter;
+    private final SentinelOutboundCounter outboundCounter;
     private final Function<Set<String>, Map<String, String>> bindings;
 
     /**
-     * 只观察注册后的状态变更和限流请求，不推断早于端点创建的事件。
+     * 只观察注册后的状态变更、限流和出站调用，不推断早于端点创建的事件。
      *
      * @param environment 核对应用名称和实际激活的环境，避免跨环境判断
      * @param originParser 是否已注册请求来源解析器
@@ -120,6 +123,15 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
     SentinelSnapshotEndpoint(Environment environment, boolean originParser, boolean gateway,
                              Function<Set<String>, Map<String, String>> bindings,
                              Supplier<SentinelResourceIntrospector> metadata, ClassLoader loader) {
+        this(environment, originParser, gateway, bindings, metadata, loader, Map::of);
+    }
+
+    /** 按端点注册可用的统计回调。仅在有效订阅存在时读取不含正文的可用契约和命中数。 */
+    SentinelSnapshotEndpoint(Environment environment, boolean originParser, boolean gateway,
+                             Function<Set<String>, Map<String, String>> bindings,
+                             Supplier<SentinelResourceIntrospector> metadata, ClassLoader loader,
+                             Supplier<Map<String, Object>> mock) {
+        this.mock = mock;
         this.metadata = metadata;
         this.bindings = bindings;
         this.environment = environment;
@@ -128,6 +140,7 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
         this.paramFlow = ClassUtils.isPresent("com.alibaba.csp.sentinel.slots.block.flow.param.ParamFlowRuleManager", loader);
         this.flowCounter = ClassUtils.isPresent("com.alibaba.csp.sentinel.slots.statistic.StatisticSlotCallbackRegistry", loader)
             ? new SentinelFlowCounter(observer, paramFlow) : null;
+        this.outboundCounter = flowCounter != null ? new SentinelOutboundCounter(observer, Constants.MAX_SLOT_CHAIN_SIZE) : null;
         EventObserverRegistry.getInstance().addStateChangeObserver(observer, (before, after, rule, value) -> {
             if (states.size() < MAX_RULES || states.containsKey(rule)) {
                 states.put(rule, after.name());
@@ -135,17 +148,18 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
         });
     }
 
-    /** 容器关闭时移除本端点的限流回调和断路器监听，避免重启后重复采集。 */
+    /** 容器关闭时移除本端点的统计回调和断路器监听，避免重启后重复采集。 */
     @Override
     public void close() {
         if (flowCounter != null) {
             flowCounter.close();
+            outboundCounter.close();
         }
         EventObserverRegistry.getInstance().removeStateChangeObserver(observer);
     }
 
     /**
-     * 按类型提供完整规则摘要，单独标记运行资源过滤或超限。仅在限流回调可用时报告累计次数。
+     * 按类型提供完整规则摘要，单独标记运行资源过滤或超限。仅在相应回调可用时报告累计次数。
      *
      * @return 当前进程可供核对的证据
      */
@@ -200,16 +214,35 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
             if (flowAvailable) {
                 row.put("flowBlocked", flowCounter.count(node));
             }
+            // 出站方向还包括自定义埋点，只为已识别的下游资源展示已完成调用。
+            if (outboundCounter != null && description.kind() == SentinelResourceMetadata.Kind.OUTBOUND) {
+                var calls = outboundCounter.snapshot(node);
+                if (!calls.isEmpty()) {
+                    row.put("calls", calls);
+                }
+            }
             resources.add(row);
         }
         var result = new LinkedHashMap<String, Object>();
         result.put("enabled", true);
+        var evidence = mock.get();
+        if (!evidence.isEmpty()) {
+            result.put(SentinelMockDocument.TYPE, evidence);
+        }
         result.put("types", rules.keySet());
         result.put("ruleDigests", digests);
         result.put("resources", resources);
         result.put("resourcesTruncated", resourcesTruncated);
         result.put("system", SentinelSystemSnapshot.read());
         result.put("declarations", catalog.candidates());
+        var names = catalog.verifiedNames();
+        if (!names.isEmpty()) {
+            result.put("verifiedNames", names);
+        }
+        var web = catalog.webMapping();
+        if (web != null) {
+            result.put("webMapping", web);
+        }
         result.put("catalogTruncated", catalog.truncated());
         result.putAll(Map.of(
             "bindingDigests", bindings.apply(rules.keySet()),
@@ -291,7 +324,7 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
     }
 
     /** 以规范化后的规则集合生成 SHA-256，不返回原始规则内容。 */
-    private static String digest(Collection<?> rules) {
+    static String digest(Collection<?> rules) {
         String value = rules.stream().map(SentinelSnapshotEndpoint::canonical).sorted().collect(Collectors.joining(",", "[", "]"));
         return sha256(value);
     }

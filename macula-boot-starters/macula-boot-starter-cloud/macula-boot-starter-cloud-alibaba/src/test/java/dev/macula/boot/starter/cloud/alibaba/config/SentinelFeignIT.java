@@ -21,13 +21,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.alibaba.csp.sentinel.EntryType;
 import com.alibaba.csp.sentinel.slots.clusterbuilder.ClusterBuilderSlot;
 import com.sun.net.httpserver.HttpServer;
+import dev.macula.boot.starter.cloud.alibaba.sentinel.SentinelResourceProofProvider;
+import feign.Feign;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.cloud.openfeign.EnableFeignClients;
 import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -71,6 +75,7 @@ class SentinelFeignIT {
             assertThat(callInventory(port)).isFalse();
             assertThat(callInventory(port, enabled, "--spring.cloud.sentinel.enabled=false")).isFalse();
             assertThat(callInventory(port, enabled, "--feign.sentinel.enabled=false")).isFalse();
+            assertThat(callInventory(port, enabled, "--fixture.custom=true")).isFalse();
             assertThat(callInventory(port, enabled)).isTrue();
         } finally {
             server.stop(0);
@@ -90,9 +95,14 @@ class SentinelFeignIT {
                 "spring.cloud.nacos.config.enabled=false", "spring.cloud.nacos.discovery.enabled=false",
                 "spring.cloud.discovery.client.simple.instances.inventory[0].uri=http://127.0.0.1:" + port)
             .run(switches)) {
-            assertThat(app.getBean(InventoryClient.class).stock("42")).isEqualTo("ok");
-            return ClusterBuilderSlot.getClusterNodeMap().keySet().stream().anyMatch(resource ->
+            var client = app.getBean(InventoryClient.class);
+            var proof = app.getBeanProvider(SentinelResourceProofProvider.class).getIfUnique();
+            boolean eligible = proof != null && proof.supports(InventoryClient.class, "GET:http://inventory/stock/{sku}");
+            assertThat(client.stock("42")).isEqualTo("ok");
+            boolean observed = ClusterBuilderSlot.getClusterNodeMap().keySet().stream().anyMatch(resource ->
                 resource.getEntryType() == EntryType.OUT && "GET:http://inventory/stock/{sku}".equals(resource.getName()));
+            assertThat(eligible).isEqualTo(observed);
+            return observed;
         }
     }
 
@@ -108,11 +118,25 @@ class SentinelFeignIT {
     }
 
     /**
+     * 仅在库存客户端的子容器覆盖构建器，不影响其他测试上下文。
+     *
+     * @since 6.1.0
+     */
+    static class CustomBuilder {
+        /** 让真实调用绕开 Sentinel，验证目录不会依据全局开关误判。 */
+        @Bean
+        @ConditionalOnProperty(name = "fixture.custom", havingValue = "true")
+        Feign.Builder plainBuilder() {
+            return Feign.builder();
+        }
+    }
+
+    /**
      * 使用逻辑服务名访问本地库存服务。
      *
      * @since 6.1.0
      */
-    @FeignClient(name = "inventory")
+    @FeignClient(name = "inventory", configuration = CustomBuilder.class)
     public interface InventoryClient {
 
         /**

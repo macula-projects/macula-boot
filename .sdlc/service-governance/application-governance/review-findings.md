@@ -53,3 +53,30 @@
 ## Recurring
 
 沿用 REVIEW.md 的 Security 检查和既有敏感日志约束。第三方请求日志、异常和指标均以回环回归测试约束。SQL 采集与二次校验共用测试样本，覆盖凭据及普通值。
+
+## Plan · 下游调用累计统计补充（2026-12-21）
+
+第 1 轮，仅评审同目录 plan.md 中本次补充。两仓未指定额外计划评审器，未安装 codex-plan-review，按 sdlc-build 使用只读 sdlc-reviewer。上限三轮，实际一轮，无新增发现，重复抑制 0 项。此次评审不涉及源码与实施验收。
+
+- Boot 计划 SHA-256 `4c4a2ccbf58b2051295fbdd5865973cc21388cc4940600057d3d86a74ff88e18`。
+- Cloud 计划 SHA-256 `608ac87dcbdbc1589ddc0c085283f67599bdac15a4b2640e19e37f13beeaae94`。
+
+## Plan · 首次请求前配置限流、熔断（2026-12-21）
+
+两仓 REVIEW.md 未指定 Stage 3 评审器，未安装 codex-plan-review，按 sdlc-build 使用只读 sdlc-reviewer。仅评审新增计划，最多三轮，实际三轮，行号相对补充段。此记录不代表实现或验收。
+
+### 第一轮
+
+补充段 SHA-256 `ae987d08f04a64d5d4d8b9b496c467eab6f67a468e7ec4e4960d780d7b9f72e8`，新增 3 项，重复抑制 0 项。
+
+- plan.md:13 — Important — 单台 OpenAPI 和其他接口不能证明所有实例的目标映射 — 逐实例核实目标 MVC 映射、拦截器和命名规则。动态前缀限定在已核实入口，歧义时只读。
+- plan.md:14 — Important — 关闭 Feign 保护仍存在静态接口声明 — 核实适配器启用和实际绑定，覆盖显式关闭。
+- plan.md:14 — Important — gw-flow 包含参数规则 — 前后端区分普通限流与带 paramItem 的规则，增加直接提交和回滚验证。
+
+### 第二轮
+
+仅审增量，SHA-256 `f2beb4df9803a8e9cd97d53f9587ec4ece18bfd8cb97eb8c43809e79c1fc05b0`。首轮三项已纳入方案，新增 0 项，重复抑制 3 项。
+
+### 第三轮
+
+仅审增量，SHA-256 `cb8320d180c964f08c095f2c81b04413afc11dd4344f5be50e8284b8ac655133`。明确可选 MVC 编译依赖和验证文件，新增 0 项，重复抑制 3 项。

@@ -22,18 +22,27 @@ import com.alibaba.cloud.sentinel.custom.SentinelBeanPostProcessor;
 import com.alibaba.csp.sentinel.slots.block.RuleConstant;
 import com.alibaba.csp.sentinel.slots.block.degrade.DegradeRule;
 import com.alibaba.csp.sentinel.slots.block.degrade.DegradeRuleManager;
+import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
+import com.alibaba.csp.sentinel.slots.block.flow.FlowRuleManager;
 import com.alibaba.csp.sentinel.slots.clusterbuilder.ClusterBuilderSlot;
 import com.sun.net.httpserver.HttpServer;
+import dev.macula.boot.starter.feign.config.ExternalFeignConfiguration;
+import dev.macula.boot.starter.feign.external.ExternalFeignClient;
+import dev.macula.boot.starter.feign.external.ExternalFeignException;
+import okhttp3.OkHttpClient;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
@@ -43,7 +52,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -122,6 +134,88 @@ class SentinelHttpIT {
             DegradeRuleManager.loadRules(saved);
             server.stop(0);
         }
+    }
+
+    /** 两个客户端都必须先真实失败。半开时重新访问对端，不能把模拟值当成探测成功。 */
+    @Test
+    void mocksOnlyRejectedCircuitEntries() throws Exception {
+        var requests = new AtomicInteger();
+        var status = new AtomicInteger(429);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/stock", exchange -> {
+            try (exchange) {
+                requests.incrementAndGet();
+                byte[] body = "real".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.sendResponseHeaders(status.get(), body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        var uri = URI.create("http://127.0.0.1:" + port + "/stock");
+        var prior = DegradeRuleManager.getRules();
+        var priorFlow = FlowRuleManager.getRules();
+        var fields = Map.of("available", new SentinelMockDocument.Field("boolean", null, null, null));
+        try {
+            for (boolean rest : List.of(true, false)) {
+                DegradeRuleManager.loadRules(List.of());
+                DegradeRuleManager.loadRules(List.of(SentinelMockRegistryTest.rule()));
+                var contract = rest ? SentinelMockContract.restClient("fixture.stock", uri, "v1", fields)
+                    : SentinelMockContract.feign(SentinelMockRegistryTest.Api.class.getMethod("read"), "v1", fields,
+                        node -> node.get("available").asString());
+                var registry = new SentinelMockRegistry(List.of(contract));
+                registry.install("a".repeat(64), SentinelMockRegistryTest.document(SentinelSnapshotEndpoint.digest(DegradeRuleManager.getRules())));
+                var interceptor = new SentinelRestClientInterceptor(SentinelOperations.enabled(), "fixture.stock",
+                    new SentinelResourceIntrospector.Adapters(), registry);
+                var client = RestClient.builder().requestFactory(new SimpleClientHttpRequestFactory()).requestInterceptor(interceptor).build();
+                Supplier<String> request = rest ? () -> client.get().uri(uri).retrieve().body(String.class) : external(port, registry)::read;
+                requests.set(0);
+                FlowRuleManager.loadRules(List.of(new FlowRule("http.fixture.stock").setCount(0)));
+                assertThatThrownBy(request::get).isInstanceOfAny(RestClientException.class, ExternalFeignException.class);
+                assertThat(requests).hasValue(0);
+                FlowRuleManager.loadRules(List.of());
+                status.set(429);
+                assertThatThrownBy(request::get).isInstanceOfAny(RestClientException.class, ExternalFeignException.Status.class);
+                assertThat(requests).hasValue(1);
+                status.set(503);
+                for (int i = 0; i < 2; i++) {
+                    assertThatThrownBy(request::get).isInstanceOfAny(RestClientException.class, ExternalFeignException.Status.class);
+                }
+                assertThat(requests).hasValue(3);
+                assertThat(request.get()).isEqualTo(rest ? "{\"available\":false}" : "false");
+                assertThat(requests).hasValue(3);
+                if (rest) {
+                    assertThatThrownBy(() -> client.get().uri(uri + "?id=other").retrieve().body(String.class))
+                        .isInstanceOf(RestClientException.class);
+                    assertThatThrownBy(() -> client.post().uri(uri).retrieve().body(String.class)).isInstanceOf(RestClientException.class);
+                }
+                assertThat(registry.snapshot().get("hits")).isEqualTo(Map.of("http.fixture.stock", "1"));
+                status.set(200);
+                Thread.sleep(1150);
+                assertThat(request.get()).isEqualTo("real");
+                assertThat(request.get()).isEqualTo("real");
+                assertThat(requests).hasValue(5);
+                assertThat(ClusterBuilderSlot.getClusterNode("http.fixture.stock").curThreadNum()).isZero();
+            }
+        } finally {
+            DegradeRuleManager.loadRules(prior);
+            FlowRuleManager.loadRules(priorFlow);
+            server.stop(0);
+        }
+    }
+
+    /** 先让外部客户端核验固定 HTTPS 站点，再将底层传输指向测试回环服务器。 */
+    private SentinelMockRegistryTest.Api external(int port, SentinelMockRegistry registry) {
+        var transport = new OkHttpClient.Builder().addInterceptor(chain -> {
+            var url = chain.request().url().newBuilder().scheme("http").host("127.0.0.1").port(port).build();
+            return chain.proceed(chain.request().newBuilder().url(url).build());
+        }).build();
+        var beans = new DefaultListableBeanFactory();
+        beans.registerSingleton("protection", new SentinelExternalFeignAdapter(SentinelOperations.enabled(), registry));
+        var builder = new ExternalFeignConfiguration().externalFeignBuilder(new ExternalFeignClient(transport, (key, response) -> ""),
+            beans.getBeanProvider(ExternalFeignConfiguration.Protection.class));
+        return builder.contract(new SpringMvcContract()).target(SentinelMockRegistryTest.Api.class, "https://fixture.invalid");
     }
 
     /** 从同一回环地址发起不同客户端调用，按实际适配层区分资源，不能依赖目标或底层传输。 */

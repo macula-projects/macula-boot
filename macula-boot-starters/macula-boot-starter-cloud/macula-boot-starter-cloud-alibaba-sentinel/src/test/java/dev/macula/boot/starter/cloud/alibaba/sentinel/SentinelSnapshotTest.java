@@ -18,6 +18,7 @@
 package dev.macula.boot.starter.cloud.alibaba.sentinel;
 
 import com.alibaba.cloud.sentinel.datasource.factorybean.NacosDataSourceFactoryBean;
+import com.alibaba.csp.sentinel.annotation.SentinelResource;
 import com.alibaba.csp.sentinel.datasource.Converter;
 import com.alibaba.csp.sentinel.metric.extension.callback.MetricEntryCallback;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
@@ -42,9 +43,57 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * @since 6.1.0
  */
 class SentinelSnapshotTest {
+    /** 旧端点没有可靠静态依据时不生成任何额外执行证据。 */
+    @Test
+    void retainsLegacySnapshotWithoutProof() {
+        try (var endpoint = new SentinelSnapshotEndpoint(new MockEnvironment(), false, false)) {
+            assertThat(endpoint.snapshot()).doesNotContainKeys("webMapping", "verifiedNames");
+        }
+    }
+
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(SentinelManagementAutoConfiguration.class))
         .withPropertyValues("management.server.port=19091", "macula.security.management.enabled=true");
+
+    /** 核验绑定只读元数据，不调用该方法。 */
+    @SentinelResource("fixture.reserve")
+    public void reserve() {
+        throw new AssertionError("unexpected call");
+    }
+
+    /** 同类私有方法不会被 Spring 代理，不能从其他方法借用绑定。 */
+    @SentinelResource("fixture.hidden")
+    private void hidden() {
+        throw new AssertionError("unexpected call");
+    }
+
+    /** 在真实管理端点上核对安全模板、可代理声明和没有统计节点这三项独立条件。 */
+    @Test
+    void separatesStaticBindingsFromMeasurements() {
+        var provider = new SentinelResourceProofProvider() {
+            /** 模拟当前类接入了切面。 */
+            @Override
+            public boolean supports(Class<?> type, String name) {
+                return type == SentinelSnapshotTest.class;
+            }
+
+            /** 模拟一条静态模板和一条不应采集的动态路径。 */
+            @Override
+            public Web web() {
+                return new Web(List.of("GET:/stock/{id}", "GET:/stock/123?unsafe=true"), false, "/shop", false);
+            }
+        };
+        runner.withBean("managementSecurityFilterChain", Object.class, Object::new)
+            .withBean(SentinelResourceProofProvider.class, () -> provider)
+            .withBean(SentinelSnapshotTest.class, () -> this)
+            .run(context -> {
+                var snapshot = context.getBean(SentinelSnapshotEndpoint.class).snapshot();
+                assertThat(snapshot.get("verifiedNames")).isEqualTo(List.of("fixture.reserve"));
+                assertThat(snapshot.get("webMapping")).isEqualTo(
+                    new SentinelResourceProofProvider.Web(List.of("GET:/stock/{id}"), false, "/shop", false));
+                assertThat(snapshot.get("resources").toString()).doesNotContain("fixture.reserve", "fixture.hidden", "/stock/{id}");
+            });
+    }
 
     /** 无管理链、缺 Actuator 或关闭 Sentinel 都不能装配诊断端点。 */
     @Test
@@ -101,6 +150,23 @@ class SentinelSnapshotTest {
             .containsKeys("resources", "declarations", "system"));
         enabled.withBean(SentinelSnapshotEndpoint.class, () -> new SentinelSnapshotEndpoint(new MockEnvironment(), false, false))
             .run(ctx -> assertThat(ctx).hasSingleBean(SentinelSnapshotEndpoint.class));
+    }
+
+    /** 诊断只提供契约与加载证据，不含地址或响应值，失去可信订阅则立即隐藏。 */
+    @Test
+    void limitsMockEvidence() {
+        var registry = new SentinelMockRegistry(List.of(SentinelMockRegistryTest.contract()));
+        runner.withBean("managementSecurityFilterChain", Object.class, Object::new)
+            .withBean(SentinelMockRegistry.class, () -> registry).run(context -> {
+                var endpoint = context.getBean(SentinelSnapshotEndpoint.class);
+                assertThat(endpoint.snapshot()).doesNotContainKey("mock");
+                registry.install("a".repeat(64), SentinelMockRegistryTest.document("b".repeat(64)));
+                assertThat(endpoint.snapshot()).containsKey("mock");
+                assertThat(endpoint.snapshot().get("mock").toString()).contains("activeResources", "hits", "http.fixture.stock")
+                    .doesNotContain("fixture.invalid", "response=", "available=false");
+                registry.invalidate();
+                assertThat(endpoint.snapshot()).doesNotContainKey("mock");
+            });
     }
 
     /** 仅采信实际注册的 Nacos 工厂与 JSON 转换器，不回显身份、地址或目标原文。 */
