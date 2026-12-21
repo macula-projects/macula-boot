@@ -376,25 +376,31 @@ final class SentinelResourceIntrospector {
         return verified.stream().filter(name -> declarations.get(name).kind() != Kind.UNKNOWN).toList();
     }
 
-    /** 只输出方法与安全的 Controller 路径模板，禁止物理地址、查询串和请求参数。 */
-    SentinelResourceProofProvider.Web webMapping() {
+    /** 只输出安全的 MVC 模板。截断标记仅属于当前快照，不影响独立的下游声明。 */
+    void appendWebMapping(Map<String, Object> result) {
         if (proof == null) {
-            return null;
+            return;
         }
         SentinelResourceProofProvider.Web web;
         try {
             web = proof.web();
         } catch (RuntimeException | LinkageError ignored) {
             // 可选扩展异常只关闭该类预配，仍然提供运行时监控。
-            return null;
+            return;
         }
         if (web == null || web.contextPath() == null || !web.contextPath().isEmpty() && !safePath(web.contextPath())) {
-            return null;
+            return;
         }
         var endpoints = web.endpoints().stream().filter(name -> name != null && name.matches("[A-Z]{3,7}:/.*")
-            && safePath(path(name))).distinct().limit(LIMIT).toList();
-        return endpoints.isEmpty() ? null : new SentinelResourceProofProvider.Web(endpoints, web.methodPrefix(),
-            web.contextPath(), web.forwarded());
+            && safePath(path(name))).distinct().limit(LIMIT + 1L).toList();
+        if (endpoints.size() > LIMIT) {
+            result.put("webMappingTruncated", true);
+            endpoints = endpoints.subList(0, LIMIT);
+        }
+        if (!endpoints.isEmpty()) {
+            result.put("webMapping", new SentinelResourceProofProvider.Web(endpoints, web.methodPrefix(),
+                web.contextPath(), web.forwarded()));
+        }
     }
 
     /** 静态声明供展示，是否可预配另按全部实例的绑定信息决定。 */

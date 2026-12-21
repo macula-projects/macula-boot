@@ -28,7 +28,7 @@
 
 `bindingDigests` 仅用于核对标准 JSON 规则订阅。它按规则类型返回已装配 Nacos 数据源的目标摘要，不包含地址、账号、密码或规则原文。同类型重复绑定、自定义路径等无法确认的目标不提供证据。订阅与规则加载分开核验，空规则集的摘要不能证明已经订阅。
 
-运行资源因敏感名称被过滤或超过 256 条时，`resourcesTruncated` 为真。`catalogTruncated` 单独表示声明目录不完整。二者只影响可见资源范围。每类规则超过 1024 条时，`ruleDigests` 省略该类摘要，空规则集仍提供摘要。为兼容旧治理服务，`truncated` 继续表示运行资源未完全展示或有规则摘要缺失。
+运行资源因敏感名称被过滤或超过 256 条时，`resourcesTruncated` 为真。`catalogTruncated` 单独表示声明目录不完整。MVC 模板去重后超过 256 条时，另报 `webMappingTruncated=true`。治理端汇总显示目录提示，独立的下游契约仍按本身的完整性核验。每类规则超过 1024 条时，`ruleDigests` 省略该类摘要，空规则集仍提供摘要。为兼容旧治理服务，`truncated` 继续表示运行资源未完全展示或有规则摘要缺失。
 
 每条运行资源保留原名，新增 `entryType`、`resourceType` 和 `metadata`。仅有 OUT 方向或证据冲突时归为 UNKNOWN。系统采样 `system` 提供 CPU 比例、Load、入口 QPS、并发和平均耗时（毫秒），不支持的值为空。静态声明 `declarations` 最多 256 条，`catalogTruncated` 表示目录不完整。检查已注册的 Feign 模板和单例的 `@SentinelResource`，不发起调用。请使用静态资源名，禁止把实参、密钥或物理地址放入资源名。
 

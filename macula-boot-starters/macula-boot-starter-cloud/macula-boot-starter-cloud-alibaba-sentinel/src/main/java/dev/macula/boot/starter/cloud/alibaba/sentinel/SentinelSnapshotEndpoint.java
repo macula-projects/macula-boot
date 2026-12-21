@@ -239,10 +239,7 @@ public class SentinelSnapshotEndpoint implements AutoCloseable {
         if (!names.isEmpty()) {
             result.put("verifiedNames", names);
         }
-        var web = catalog.webMapping();
-        if (web != null) {
-            result.put("webMapping", web);
-        }
+        catalog.appendWebMapping(result);
         result.put("catalogTruncated", catalog.truncated());
         result.putAll(Map.of(
             "bindingDigests", bindings.apply(rules.keySet()),

@@ -95,6 +95,41 @@ class SentinelSnapshotTest {
             });
     }
 
+    /** MVC 目录去重后才计算上限，截断不应使完整的下游声明失效。 */
+    @Test
+    void reportsOnlyOverflowingWebMappings() {
+        var paths = new java.util.ArrayList<String>();
+        var provider = new SentinelResourceProofProvider() {
+            /** 本场景只核对 MVC 映射。 */
+            @Override
+            public boolean supports(Class<?> type, String name) {
+                return false;
+            }
+
+            /** 用同一实例连续采样，检查下一次请求不会沿用之前的截断状态。 */
+            @Override
+            public Web web() {
+                return new Web(paths, false, "", false);
+            }
+        };
+        runner.withBean("managementSecurityFilterChain", Object.class, Object::new)
+            .withBean(SentinelResourceProofProvider.class, () -> provider)
+            .run(context -> {
+                var endpoint = context.getBean(SentinelSnapshotEndpoint.class);
+                for (int i = 0; i < 256; i++) {
+                    paths.add("GET:/p" + i);
+                }
+                paths.add("GET:/p0");
+                assertThat(endpoint.snapshot()).doesNotContainKey("webMappingTruncated");
+                paths.add("GET:/overflow");
+                var full = endpoint.snapshot();
+                assertThat(full).containsEntry("webMappingTruncated", true).containsEntry("catalogTruncated", false);
+                assertThat(((SentinelResourceProofProvider.Web) full.get("webMapping")).endpoints()).hasSize(256);
+                paths.remove("GET:/overflow");
+                assertThat(endpoint.snapshot()).doesNotContainKey("webMappingTruncated");
+            });
+    }
+
     /** 无管理链、缺 Actuator 或关闭 Sentinel 都不能装配诊断端点。 */
     @Test
     void requiresManagementChainAndSentinel() {

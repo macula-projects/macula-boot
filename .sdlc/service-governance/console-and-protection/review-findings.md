@@ -65,3 +65,22 @@
 ### 第 2 轮
 
 修订稿 SHA-256 `ec87599f5f9feb6fee01ffd86f0c0c84bff7f91df3387ad5c137fd143f347ff0`。复核修订增量，重复抑制 3 项，新增 0 项。尚未进行本次实现或验收。
+
+## Round 1 — Code — 8199dc22580e81356c02caad57b97a556a605c72
+
+本次按 REVIEW.md 进行 Standard 深度的 Bugs、Security、Compliance 检查，评审器为 sdlc-reviewer，上限 3 轮。范围为本轮功能分支的完整变更，包括 console-and-protection 及 application-governance 补充计划。
+
+Minor（Bugs）`SentinelResourceIntrospector.java:394–407` 对超过 256 条的有效 MVC 映射静默裁剪。独立复核确认。已单列 `webMappingTruncated`，治理页面合并显示目录提示，保留外部调用契约的独立判断。补充去重后 256、257、重新降至 256 条的同实例回归。无 Important、Nit 或 Pre-existing 项。Security 与 Compliance 未发现额外问题。
+
+报告 1 项，重复抑制 0 项，独立复核排除 0 项。
+
+### 验证记录
+
+- Java 17 下执行 `mvn -o -fae verify`，56 个模块，`BUILD SUCCESS`。816 项通过，11 项按外部依赖条件跳过。Redis 使用本机独立进程，在临时副本替换测试端口。
+- 变更的 34 个 Java 文件执行 `mvn -N checkstyle:check`，结果为 `You have 0 Checkstyle violations.`
+- MVC 和 Gateway 回环各 3 项，Feign 回环 3 项、HTTP 4 项、订阅 4 项、注册表 7 项、计数器 3 项均通过。覆盖业务优先、无额外请求、实际 HTTP 错误、普通限流、半开探测和撤销。专用文件监听与乱序通知使用隔离测试，未向实际平台发布规则。
+- 未改审查策略、技能、钩子或评审器定义，无对应评测变动。
+
+### Recurring
+
+敏感请求信息进入异常、日志或快照的问题由 REVIEW.md 的 Security 检查及 ExternalFeignConfigurationTest、SentinelExternalFeignIT、SentinelSnapshotIT 约束。
