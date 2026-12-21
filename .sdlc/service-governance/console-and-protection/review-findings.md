@@ -84,3 +84,16 @@ Minor（Bugs）`SentinelResourceIntrospector.java:394–407` 对超过 256 条�
 ### Recurring
 
 敏感请求信息进入异常、日志或快照的问题由 REVIEW.md 的 Security 检查及 ExternalFeignConfigurationTest、SentinelExternalFeignIT、SentinelSnapshotIT 约束。
+
+## Round 2 — Code — d491bc0ab8f0f2284d413043dabe5f7a1ad923c7
+
+范围为从 `8199dc22` 至本轮代码提交的增量。sdlc-reviewer 依照 REVIEW.md 进行 Standard 深度的 Bugs、Security、Compliance 检查。已修复上一轮的 1 项 Minor，去重后超过 256 条才按本次快照单独提示 MVC 截断。
+
+无新增问题，重复抑制 1 项，无需交由独立复核判定的新发现。第 1 轮 Recurring 所列机制继续适用。
+
+### 复验
+
+- Java 17 下执行 `mvn -o -fae verify`，56 个模块，`BUILD SUCCESS`。817 项通过，11 项按外部依赖条件跳过。Redis 使用本机独立进程，在临时副本替换测试端口。
+- 变更的 34 个 Java 文件执行 `mvn -N checkstyle:check`，结果为 `You have 0 Checkstyle violations.`
+- MVC 和 Gateway 回环各 3 项，Feign 回环 3 项、HTTP 4 项、订阅 4 项、注册表 7 项、计数器 3 项均通过。覆盖业务优先、无额外请求、实际 HTTP 错误、普通限流、半开探测和撤销。专用文件监听与乱序通知使用隔离测试，未向实际平台发布规则。
+- 未改审查策略、技能、钩子或评审器定义，无对应评测变动。
