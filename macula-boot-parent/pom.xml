@@ -95,7 +95,7 @@
         <sentinel-grpc.version>1.76.0</sentinel-grpc.version>
         <sentinel-httpclient4.version>4.5.14</sentinel-httpclient4.version>
         <dubbo.version>3.2.19</dubbo.version>
-        <seata.version>2.5.0</seata.version>
+        <seata.version>2.7.0</seata.version>
         <bouncycastle.version>1.86</bouncycastle.version>
         <xfile.version>2.3.0</xfile.version>
         <minio.version>9.0.3</minio.version>
