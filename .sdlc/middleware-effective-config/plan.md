@@ -1,36 +1,44 @@
-# Plan: 中间件运维只看当前环境的生效配置 (from spec.md 2026-12-22)
+# Plan: 中间件配置访问账号与当前生效配置 (from spec.md 2026-12-22)
 
 ## Files that change
-Macula Boot 仓库。另一仓文件列在同名计划，步骤和验证共同适用。
-- `macula-boot-parent/pom.xml`
+Macula Boot 仓库。另一仓文件列在同名计划，步骤和验证共同适用。标注清理的路径只撤销本次未提交的草稿。
+- `macula-boot-parent/pom.xml`（清理）
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/pom.xml`
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/README.md`
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/ApplicationConfigAutoConfiguration.java`
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigSnapshot.java`
-- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEnvelope.java`
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEnvelope.java`（清理）
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/EffectiveConnections.java`
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/ApplicationConfigAutoConfigurationTest.java`
-- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEnvelopeTest.java`
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEnvelopeTest.java`（清理）
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/EffectiveConnectionsTest.java`
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEndpointIT.java`
-- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/ApplicationConfigEndpoint.java`
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/ApplicationConfigEndpoint.java`（清理）
 - `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/ApplicationConfigEndpointTest.java`
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/MiddlewareConfigEndpoint.java`
+- `macula-boot-starters/macula-boot-starter-security/README.md`
+- `macula-boot-starters/macula-boot-starter-security/src/main/java/dev/macula/boot/starter/security/config/ManagementSecurityProperties.java`
+- `macula-boot-starters/macula-boot-starter-security/src/main/java/dev/macula/boot/starter/security/config/ManagementSecurityAutoConfiguration.java`
+- `macula-boot-starters/macula-boot-starter-security/src/test/java/dev/macula/boot/starter/security/test/ManagementSecurityAutoConfigurationTest.java`
 
 ## Order of work
-1. Boot 沿用现有 GET /actuator/applicationconfig 和监控身份，普通请求返回原有脱敏视图。仅当接入服务配置专用文件且 Governance 提供一次性 middlewareNonce 时返回加密连接信息。默认关闭，可覆盖，缺类、未接入、缺密钥或无效请求均不返回原文。保持原 Java 调用兼容。父 POM 统一 Nimbus JOSE + JWT 10.9.1，不改安全链、角色、授权规则和其他端点。
-2. EffectiveConnections 用 Spring Environment 与 Binder 按白名单取当前值，包含默认库、Druid 及 dynamic 别名、现有 Flyway 选项、Redis、RocketMQ 和资源范围。仅解析已激活层，含环境变量、启动参数、Nacos 刷新与占位符。保留普通 spring.data.redis。Gateway 按实际绑定的 spring.redis 和 spring.redis.system 分别形成 redis 与 sysRedis，地址、凭据、前缀和独占声明相互独立，后者使用 macula.middleware.redis.system。Flyway 白名单外的配置只标记不支持并禁止迁移，不静默忽略。不发送文件、整组配置或任意属性。拒绝未解析、歧义、自定义不支持的连接及超限数据，各类型独立判定。当前实例与 Governance 各自核对环境，仅允许既有单一环境或 docker 加 local 归一为 docker。
-3. 当前租户、本环境在平台连接仅配置一个随机 256 位密钥。部署工具用 HMAC-SHA256 按固定用途、租户、环境和服务生成配套服务密钥。应用只读挂载自身文件，Governance 使用平台密钥按相同规则取得对应服务密钥，不通过请求发送密钥。使用 Nimbus JWE，限定 dir 和 A256GCM，拒绝压缩与未知头。绑定协议、租户、环境、服务、进程、刷新序号、单次随机请求和签发时间，30 秒有效。监听环境刷新并复核序号。限制报文大小和字段，禁缓存和明文回退，不记录正文。验证 Boot 后本地 install。
-4. 通过现有管理组件接入 System、IAM、Gateway、Governance 和 TinyID，TinyID 补独立管理依赖与端口注册。Python 工具只在仓库和镜像构建上下文外的私有目录生成材料，拒绝覆盖、越界、符号链接及终端输出密钥。Compose 只读挂载，默认无需密钥即可使用原管理功能。
-5. Governance V6 仅给 gov_platform_connection_tenant 增加可空的 middleware_config_key_cipher，默认关闭。平台接口新增 middlewareConfigKey 和 middlewareConfigEnabled，查询只返回 middlewareConfigKeyConfigured。沿用 CryptoField、乐观修订和审计脱敏。仅同租户同目标留空保留，显式关闭保存清空，旧客户端省略时同目标保留，换目标不得沿用。监控、文档、Nacos 的账号和授权均不变。
-6. Governance 在当前租户已注册健康实例中按归属、管理端口及修订校验，复用监控连接，限时限量，不跟随重定向。删除本功能专用 Nacos 文件解析及旧测试。MiddlewareInstances 核实响应与来源。全部实例可核实且一致时自动使用，否则明确差异或缺项，只允许选择当前环境已核实的实例。选定实例失效不自动切换。缺密钥、未配置监控、未接入、离线、未配置连接、共享范围不明和配置冲突分开提示。
-7. 保持 24 条业务路径。GET targets 接收 service 和可选 instanceId，返回只读环境、实例选项和脱敏连接目录。POST 用可选 instanceId 替代 profile，显式拒绝旧环境入参，提示刷新。目标及修订绑定租户、服务、实际环境、实例与进程、刷新序号、配置、密钥版本和物理连接。查询、导出、预览和确认重新核对。原操作重放只读回执，不自动重试。保留地址与共享范围校验、Flyway 包校验和锁、非自动迁移、生产 DML 仅导出及离线提取。完全离线时提示使用发布工具。
-8. Admin 在「平台接入」监控访问下增加「中间件配置密钥」，沿用开关、配置状态、留空保留和统一保存。中间件页只选服务，取消手填离线服务、环境选择、profile 入参和 Nacos 文件提示。监控跳转保留实例和页签。切换、离页和失权清除旧内容及预览。双语、README 和运维说明同步。公共契约确定后并行开发独立模块并联调。
+1. 清理上一版未提交的单密钥实现、V6 草稿、JOSE 依赖声明、密钥文件脚本及挂载，恢复原 applicationconfig 的只读脱敏行为。保留原有依赖树已有的 OAuth2 依赖。本次以账号和密码连接，不再生成、下发或录入额外密钥。
+2. 先在 Boot 增加默认关闭、可覆盖的 GET /actuator/middlewareconfig，仅独立管理端口按需启用。macula.security.management.middleware-username 和 middleware-password 必须成对，沿用现有 Basic 和 BCrypt 约束。原安全链仅增加该端点专用账号，文档、监控和新账号互不代用。保留原属性构造兼容。校验单次请求标识，响应禁止缓存和记录。限制字段和大小，绑定当前服务、环境、进程与刷新序号。通过定向验证后本地 install。
+3. EffectiveConnections 用 Spring Environment 与 Binder 按白名单取当前值，包含默认库、Druid 及 dynamic 别名、现有 Flyway 选项、Redis、RocketMQ 和资源范围。仅解析已激活层，含环境变量、启动参数、Nacos 刷新与占位符。保留普通 spring.data.redis。Gateway 按实际绑定的 spring.redis 和 spring.redis.system 分别形成 redis 与 sysRedis，地址、凭据、前缀和独占声明相互独立，后者使用 macula.middleware.redis.system。Flyway 白名单外的配置只标记不支持并禁止迁移，不静默忽略。不发送文件、整组配置或任意属性。拒绝未解析、歧义、自定义不支持的连接及超限数据，各类型独立判定。当前实例与 Governance 各自核对环境，仅允许既有单一环境或 docker 加 local 归一为 docker。
+4. 接入 System、Governance、TinyID、IAM 和 Gateway。IAM 及响应式 Gateway 适配各自独立管理链，TinyID 补管理依赖和端口注册。Compose 透传可选的 MACULA_SECURITY_MANAGEMENT_MIDDLEWAREUSERNAME 和 MACULA_SECURITY_MANAGEMENT_MIDDLEWAREPASSWORD。管理网络隔离，生产部署用 TLS 或加密网络保护传输。
+5. Governance V6 在 gov_platform_connection_tenant 新增 middleware_username 与 middleware_password_cipher 两个可空字段和配对约束。平台接口仅新增 middlewareUsername、middlewarePassword，读取只展示用户名、middlewarePasswordConfigured。用现有 CryptoField 加密、修订与审计机制，三组账号忽略大小写互斥。仅同租户、同目标、同账号留空保留，关闭时显式清空用户名与密码，缺两字段的旧客户端只在相同目标保留。平台保存不修改服务端账号。
+6. Governance 在当前租户注册的健康实例中复用原监控实例标识、归属、管理端口、修订与网络校验，改用独立中间件配置账号。限时限量，不跟随重定向，不发送或记录浏览器指定的目标或凭据。移除运维专用 Nacos 文件解析及旧测试。全部健康实例可核实且一致时自动使用，否则标明差异或缺项，仅允许选择已核实的当前环境实例。指定实例失效不切换。区分账号未配置、认证失败、旧实例、离线、连接缺失、范围不明和冲突。
+7. 保持 24 条业务路径。GET targets 接收 service 和可选 instanceId，返回只读环境、实例选项和脱敏连接目录。POST 用可选 instanceId 替代 profile，显式拒绝旧环境入参，提示刷新。目标及修订绑定租户、服务、实际环境、实例与进程、刷新序号、配置、平台连接修订和物理连接。查询、导出、预览和确认重新核对。原操作重放只读回执，不自动重试。保留地址与共享范围校验、Flyway 包校验和锁、非自动迁移、生产 DML 仅导出及离线提取。完全离线时提示使用发布工具。
+8. Admin 在「平台接入」监控访问下增加「中间件配置访问」，开关、状态、用户名、密码、留空保留和统一保存沿用现有交互。中间件页只选服务，取消手填离线服务、环境选择、profile 入参和 Nacos 文件提示。监控跳转保留实例和页签。切换、离页和失权清除旧内容及预览。双语、README 和运维说明同步。公共契约确定后并行开发并联调。
 
 ## Risks
-- 只在隔离管理网络使用。共享 Redis 和 RocketMQ 需能识别授权范围。密钥轮换或运行实例配置变化使原确认失效。禁止将其他服务或本机默认值当成目标连接。
-- 不新增身份，不改网关和接口权限，不改原有业务启动迁移或配置管理。先备份平台连接、升级 Boot 和接入服务，应用 V6 后配套切换 Governance 和 Admin。回退先停写、核对回执、关闭并清空密钥。无法清空时旧版冻结平台连接变更，恢复前重置。保留 V6 列及历史。本次不推送或部署。
+- 账号只用于服务管理端口。保留业务角色、网关接口权限和启动迁移行为。Basic 与真实连接参数仅可经受保护的管理网络传输，不交浏览器。禁止把其他服务或本机默认值作为目标。
+- 先备份平台连接，升级 Boot 和接入服务，应用 V6 后切换 Governance 与 Admin。回退先停写、核对回执、关闭并清空新账号。无法清空时旧版冻结连接变更，再升级前重置。保留 V6 列及历史。此次不推送或部署。
 
 ## Proof
-- Boot 自动配置、真实管理端点、原脱敏视图兼容、缺类与开关、无 Nacos、配置覆盖与刷新、多源、错密钥、过期、重放和脱敏。检查五个服务的原管理访问边界。工具和容器测试验证不同服务的只读挂载与密钥隔离。
+- 验证 Boot 自动配置、开关、普通脱敏视图兼容、五个服务的独立端口和账号隔离、缺失或重名、无 Nacos、配置覆盖与刷新、多源、单次请求校验和脱敏。检查无新增 JOSE 依赖和密钥脚本。
 - GovernanceMigrationIT、TenantNacosIT、TenantMiddlewareAccessTest 覆盖新装、升级、保存、保留、清除、换目标、回退后重新升级、旧客户端及加密不回显。MiddlewareEffectiveConfigIT、MiddlewareOperationsIT、MiddlewareInstancesTest、MiddlewareTargetsTest、MiddlewareOperationServiceTest 覆盖真实 Spring、双租户、旧实例、多实例、环境冲突、Gateway 两路 Redis、请求篡改、同进程 A→B→A 旧确认拒绝和幂等。隔离实测 MySQL、Redis、RocketMQ，复跑 Flyway 校验、非自动迁移、生产 DML 只导出、离线提取和试读位点验证。
-- 两仓 Maven test、verify、package 和 Java Checkstyle，Cloud 使用 -Plocal。Admin 执行 Vitest、构建、ESLint、Cypress，覆盖平台密钥开关和保留、无环境选择、实例跳转、切换、403、窄屏、确认及导出。扩大回归并区分真实、模拟和未验证结果。
+- 两仓 Maven test、verify、package 和 Java Checkstyle，Cloud 使用 -Plocal。Admin 执行 Vitest、构建、ESLint、Cypress，覆盖平台账号开关和保留、无环境选择、实例跳转、切换、403、窄屏、确认及导出。扩大回归并区分真实、模拟和未验证结果。
+
+## Deviations
+- 实施中 Rain 明确要求账号和密码取代单密钥。以 2026-12-22 确认的新版设计替换密钥相关步骤。文件列表含清理旧草稿的路径。评审达到三轮上限，未追加评审，保留仍适用的三项约束并改用账户隔离测试验证新的边界。
