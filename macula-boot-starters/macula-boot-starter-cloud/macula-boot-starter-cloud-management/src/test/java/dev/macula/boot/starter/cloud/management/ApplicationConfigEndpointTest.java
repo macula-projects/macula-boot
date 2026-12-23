@@ -162,6 +162,30 @@ class ApplicationConfigEndpointTest {
             .isEqualTo("optional:nacos:orders.yml?group=OPS&refreshEnabled=true");
     }
 
+    /** 新增的管理身份和连接配置不改变普通监控视图的脱敏边界。 */
+    @Test
+    void neverExposesMiddlewareCredentialsInOrdinaryView() {
+        var env = new MockEnvironment();
+        env.getPropertySources().addFirst(new MapPropertySource("application.yml", Map.of(
+            "macula.security.management.username", "account-fixture",
+            "macula.security.management.password", "management-fixture",
+            "spring.data.redis.password", "redis-fixture", "rocketmq.producer.secret-key", "mq-fixture",
+            "spring.datasource.password", "database-fixture")));
+        var file = new ByteArrayResource("""
+            macula:
+              security:
+                management:
+                  username: account-fixture
+                  password: management-fixture
+            """.getBytes(StandardCharsets.UTF_8));
+        var view = new ApplicationConfigEndpoint(env, file).snapshot();
+        assertThat(view.settings()).hasSize(5).allSatisfy(setting -> {
+            assertThat(setting.declared()).isEqualTo(ApplicationConfigSnapshot.MASK);
+            assertThat(setting.effective()).isEqualTo(ApplicationConfigSnapshot.MASK);
+        });
+        assertThat(view.yaml()).contains("******").doesNotContain("-fixture");
+    }
+
     /** 语法错误不能将文件片段或异常链原样送出。 */
     @Test
     void hidesParserFailure() {

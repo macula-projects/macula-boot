@@ -48,13 +48,11 @@ macula:
   security:
     management:
       enabled: true
-      username: macula-system
-      password: ${MANAGEMENT_PASSWORD}
 ```
 
-默认管理文档路径为 `/actuator/openapi`。设置 `management.server.base-path` 或改变 Actuator web base path 时，同步修改内部消费者和部署探针。容器中将管理端口保留在内部网络，限制源工作负载并保留管理身份认证。调用方信任部署证书的签发链并校验主机名。需继续采集指标时，明确配置 Actuator exposure 和专用监控身份，参见 [Security Starter](../macula-boot-starter-security/README.md)。
+通过 `MACULA_SECURITY_MANAGEMENT_USERNAME` 与 `MACULA_SECURITY_MANAGEMENT_PASSWORD` 注入统一管理凭据。默认管理文档路径为 `/actuator/openapi`。设置 `management.server.base-path` 或改变 Actuator web base path 时，同步修改内部消费者和部署探针。容器中将管理端口保留在内部网络，限制源工作负载并保留管理身份认证。调用方信任部署证书的签发链并校验主机名。需继续采集指标时，明确配置 Actuator exposure 和统一管理身份，参见 [Security Starter](../macula-boot-starter-security/README.md)。
 
-本地开发也使用管理端口。如需 Swagger UI，设置 `springdoc.swagger-ui.enabled=true` 并将 `swagger-ui` 加入 `management.endpoints.web.exposure.include`，保留 `openapi`。使用文档账号访问 `/actuator/swagger-ui`。业务端口始终关闭文档。
+本地开发也使用管理端口。如需 Swagger UI，设置 `springdoc.swagger-ui.enabled=true` 并将 `swagger-ui` 加入 `management.endpoints.web.exposure.include`，保留 `openapi`。使用管理账号访问 `/actuator/swagger-ui`。业务端口始终关闭文档。
 
 ### 示例
 

@@ -13,11 +13,14 @@ Servlet 应用存在 Actuator 并显式设置 `macula.security.management.enable
 
 | 配置键 | 用途 |
 | --- | --- |
-| `macula.security.management.username` / `password` | 仅可 GET OpenAPI 和显式启用并暴露的 Swagger UI |
-| `macula.security.management.monitor-username` / `monitor-password` | 可选监控凭据，可 GET 已公开的 health、prometheus、metrics、logfile、threaddump、env、dependencies |
+| `macula.security.management.username` / `password` | 统一管理账号，限 GET 已开放的文档、监控、诊断及中间件端点 |
 | `macula.security.management.anonymous-health` | 默认关闭。仅在管理网络限制访问来源时启用健康探针 |
 
 管理端点默认拒绝未授权请求。所有管理健康端点及其分组必须隐藏详情和组件，只返回状态。请按部署需要显式配置 Actuator exposure。独立管理端口、证书及各服务凭据应从应用部署配置和 Secret 提供。凭据变化后重启服务以重新装配专用认证器。
+
+通过 `MACULA_SECURITY_MANAGEMENT_USERNAME` 和 `MACULA_SECURITY_MANAGEMENT_PASSWORD` 注入。升级前清除旧配置中心的文档账号绑定，重新配置管理凭据并重编译调用方。原分账号及构造器已移除。使用 Cloud Management Starter 时需显式列出 `middlewareconfig`，通配符不启用此端点。
+
+该端点仅用于 Governance 在隔离管理网络中读取实际连接，响应包含中间件凭据。生产环境应使用 TLS 或加密网络，禁止记录 Basic 认证头、缓存响应或采集响应正文。切换账号后，须同步更新平台连接中管理账号。
 
 仅在配置已脱敏的应用日志后暴露 `logfile`。若启用 `env`，可用 `management.endpoint.env.show-values=when-authorized` 和 `management.endpoint.env.roles=management:monitor` 限制读取。只展示系统环境变量。端口、管理开关、运行环境、应用名、主机名、时区、语言、Java 版本和目录、Nacos 地址与命名空间、绑定地址、转发策略及 IAM 签发地址按变量名和格式完整显示。含用户信息或查询参数的签发地址不放行。其他值（含凭据）达到 16 个字符时保留首尾各 4 位，9–15 个字符保留首尾各 2 位，8 个及以下显示 `******`。空值保持为空，控制字符、占位符和已完全遮蔽的内容保持遮蔽。
 
@@ -430,6 +433,6 @@ public class TestController {
 
 ## Sentinel 运行诊断
 
-仅 Alibaba 模式支持。使用独立内网管理端口和监控身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。
+仅 Alibaba 模式支持。使用独立内网管理端口和管理身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。
 
-配合 `macula-boot-starter-cloud-management` 显式暴露 `applicationconfig` 后，仅上述监控身份可经独立管理端口 GET 脱敏配置。原有 `env` 的环境变量范围不变。
+配合 `macula-boot-starter-cloud-management` 显式暴露 `applicationconfig` 后，仅上述管理身份可经独立管理端口 GET 脱敏配置。原有 `env` 的环境变量范围不变。

@@ -23,17 +23,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * 独立管理端口的服务身份及健康探针访问配置。
  *
  * @param enabled 是否启用独立管理认证
- * @param username OpenAPI 调用方用户名
- * @param password OpenAPI 调用方密码，由 Secret 注入
- * @param monitorUsername 可选监控用户名
- * @param monitorPassword 可选监控密码，由 Secret 注入
+ * @param username 管理端口用户名
+ * @param password 管理端口密码，由 Secret 注入
  * @param anonymousHealth 是否允许受网络限制的匿名探针
  * @author Rain
  * @since 6.1.0
  */
 @ConfigurationProperties("macula.security.management")
 public record ManagementSecurityProperties(boolean enabled, String username, String password,
-                                           String monitorUsername, String monitorPassword,
                                            boolean anonymousHealth) {
 
     /**

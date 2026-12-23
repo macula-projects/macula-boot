@@ -20,14 +20,17 @@ package dev.macula.boot.starter.security.test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.macula.boot.starter.security.config.ManagementSecurityAutoConfiguration;
+import dev.macula.boot.starter.security.config.ManagementSecurityProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.endpoint.SanitizableData;
 import org.springframework.boot.actuate.endpoint.Sanitizer;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 
 import java.util.List;
 import java.util.Map;
@@ -69,7 +72,7 @@ class ManagementSecurityAutoConfigurationTest {
     }
 
     /**
-     * 仅向已授权的监控身份展示低风险原值和长变量的首尾。
+     * 仅向已授权的管理身份展示低风险原值和长变量的首尾。
      */
     @Test
     void exposesOnlyOriginalSafeEnvironmentValues() {
@@ -110,6 +113,64 @@ class ManagementSecurityAutoConfigurationTest {
             var data = new SanitizableData(source, "IAM_ISSUER_URI", uri);
             assertThat(sanitizer.sanitize(data, true)).isNotEqualTo(uri);
         }
+    }
+
+    /** 管理端口只绑定一个账号，日志不能泄漏凭据。 */
+    @Test
+    void bindsOneAccount() {
+        management().withPropertyValues("macula.security.management.username=operator",
+            "macula.security.management.password=operator-fixture").run(context -> {
+                assertThat(context).hasBean("managementSecurityFilterChain");
+                var properties = context.getBean(ManagementSecurityProperties.class);
+                assertThat(properties.username()).isEqualTo("operator");
+                assertThat(properties.toString()).doesNotContain("operator");
+            });
+    }
+
+    /** 仅旧变量、缺项和不符合 Basic 或 BCrypt 约束的值都不能启动。 */
+    @Test
+    void rejectsMissingOrMalformedCredentials() {
+        String user = "macula.security.management.username=";
+        String password = "macula.security.management.password=";
+        for (String[] bad : List.of(new String[]{"MANAGEMENT_OPENAPI_USERNAME=docs", "MANAGEMENT_OPENAPI_PASSWORD=fixture"},
+            new String[]{user + "operator"}, new String[]{password + "fixture"},
+            new String[]{user + "colon:name", password + "fixture"},
+            new String[]{user + "operator", password + "界".repeat(25)})) {
+            management().withPropertyValues(bad).run(context -> {
+                assertThat(context).hasFailed();
+                assertThat(context.getStartupFailure()).hasRootCauseInstanceOf(IllegalStateException.class);
+                assertThat(context.getStartupFailure().getMessage()).doesNotContain("fixture");
+            });
+        }
+    }
+
+    /** 监控的 env 接口完全遮蔽管理账号，即使是可按长度部分显示的长环境变量。 */
+    @Test
+    void hidesAllManagementCredentialFragmentsFromMonitoring() {
+        var sanitizer = new Sanitizer(List.of(ManagementSecurityAutoConfiguration.managementEnvironmentSanitizer()));
+        for (String name : List.of("MACULA_SECURITY_MANAGEMENT_USERNAME",
+            "MACULA_SECURITY_MANAGEMENT_PASSWORD", "macula.security.management.password")) {
+            var value = "long-service-credential";
+            var source = new SystemEnvironmentPropertySource("systemEnvironment", Map.of(name, value));
+            assertThat(sanitizer.sanitize(new SanitizableData(source, name, value), true))
+                .isEqualTo(SanitizableData.SANITIZED_VALUE);
+        }
+    }
+
+    /** 在模拟的 Servlet 上下文实际构建管理认证器，确保条件异常来自账号校验。 */
+    private WebApplicationContextRunner management() {
+        return contextRunner.withUserConfiguration(WebSecurity.class).withPropertyValues(
+            "management.server.port=9100", "macula.security.management.enabled=true");
+    }
+
+    /**
+     * 为单元测试提供 HttpSecurity，不启动真实监听器。
+     *
+     * @since 6.1.0
+     */
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebSecurity
+    static class WebSecurity {
     }
 
     /** 仅列出依赖端点不会隐式打开管理服务。 */
