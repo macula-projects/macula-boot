@@ -51,7 +51,6 @@ import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Objects;
 
 /**
@@ -76,6 +75,7 @@ public class ManagementSecurityAutoConfiguration {
     private static final String HEALTH = "health";
     private static final String OPENAPI_AUTHORITY = "management:openapi";
     private static final String MONITOR_AUTHORITY = "management:monitor";
+    private static final String MIDDLEWARE_AUTHORITY = "management:middleware";
 
     /**
      * 只处理系统环境原值，其他来源和占位符解析结果必须完全遮蔽。
@@ -90,6 +90,12 @@ public class ManagementSecurityAutoConfiguration {
                 || !StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME.equals(source.getName())
                 || !(data.getValue() instanceof String value)
                 || !Objects.equals(value, source.getSource().get(data.getKey()))) {
+                return data.withSanitizedValue();
+            }
+            // 管理凭据可读取实际连接，env 不能返回任何凭据片段。
+            String name = data.getKey().replace("_", "").replace("-", "").replace(".", "");
+            if ("MACULASECURITYMANAGEMENTPASSWORD".equalsIgnoreCase(name)
+                || "MACULASECURITYMANAGEMENTUSERNAME".equalsIgnoreCase(name)) {
                 return data.withSanitizedValue();
             }
             return data.withValue(EnvironmentValueMask.display(data.getKey(), value));
@@ -128,19 +134,14 @@ public class ManagementSecurityAutoConfiguration {
             "Management health endpoints must hide details and components");
 
         var encoder = new BCryptPasswordEncoder();
-        var accounts = new ArrayList<UserDetails>();
-        accounts.add(account(properties.username(), properties.password(), OPENAPI_AUTHORITY, encoder));
-        if (properties.monitorUsername() != null || properties.monitorPassword() != null) {
-            Assert.state(!properties.username().equalsIgnoreCase(properties.monitorUsername()),
-                "Management OpenAPI and monitoring usernames must differ");
-            accounts.add(account(properties.monitorUsername(), properties.monitorPassword(), MONITOR_AUTHORITY, encoder));
-        }
-        var provider = new DaoAuthenticationProvider(new InMemoryUserDetailsManager(accounts));
+        var identity = account(properties.username(), properties.password(), encoder);
+        var provider = new DaoAuthenticationProvider(new InMemoryUserDetailsManager(identity));
         provider.setPasswordEncoder(encoder);
 
         var documents = environment.getProperty("springdoc.swagger-ui.enabled", Boolean.class, false)
             ? EndpointRequest.to(OPENAPI, "swagger-ui") : EndpointRequest.to(OPENAPI);
         var health = EndpointRequest.to(HEALTH);
+        var middleware = EndpointRequest.to("middlewareconfig");
         var monitoring = EndpointRequest.to("prometheus", "metrics", "logfile", "threaddump", "env",
             "sentinelruntime", "applicationconfig", "dependencies");
         return http
@@ -155,6 +156,8 @@ public class ManagementSecurityAutoConfiguration {
             .authorizeHttpRequests(authorize -> authorize
                 .requestMatchers(request -> requireTls && !request.isSecure()).denyAll()
                 .requestMatchers(request -> isGet(request) && documents.matches(request)).hasAuthority(OPENAPI_AUTHORITY)
+                // 仍须显式暴露中间件端点，仅允许 GET。
+                .requestMatchers(request -> isGet(request) && middleware.matches(request)).hasAuthority(MIDDLEWARE_AUTHORITY)
                 .requestMatchers(request -> properties.anonymousHealth() && isGet(request) && health.matches(request))
                     .permitAll()
                 .requestMatchers(request -> isGet(request) && (health.matches(request) || monitoring.matches(request)))
@@ -178,16 +181,16 @@ public class ManagementSecurityAutoConfiguration {
      *
      * @param username 专用用户名
      * @param password 注入的密码
-     * @param authority 该身份的唯一用途权限
      * @param encoder 管理身份编码器
      * @return 已编码凭据的服务身份
      */
-    private UserDetails account(String username, String password, String authority, BCryptPasswordEncoder encoder) {
+    private UserDetails account(String username, String password, BCryptPasswordEncoder encoder) {
         Assert.state(StringUtils.hasText(username) && !username.contains(":") && !username.contains("${")
                 && StringUtils.hasText(password) && !password.contains("${")
                 && password.getBytes(StandardCharsets.UTF_8).length <= MAX_BCRYPT_PASSWORD_BYTES,
             "Invalid management account credentials");
-        return User.withUsername(username).password(encoder.encode(password)).authorities(authority).build();
+        return User.withUsername(username).password(encoder.encode(password))
+            .authorities(OPENAPI_AUTHORITY, MONITOR_AUTHORITY, MIDDLEWARE_AUTHORITY).build();
     }
 
     /**

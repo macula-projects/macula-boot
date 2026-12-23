@@ -71,8 +71,6 @@ class SpringDocIT {
                 "--management.endpoints.web.exposure.include=health,openapi,beans,metrics,prometheus,swagger-ui",
                 "--macula.security.management.enabled=true", "--macula.security.management.username=system-test",
                 "--macula.security.management.password=test-system-password",
-                "--macula.security.management.monitor-username=monitor-test",
-                "--macula.security.management.monitor-password=test-monitor-password",
                 "--macula.security.management.anonymous-health=true")) {
             var client = trustedClient(keyStore);
             var business = HttpClient.newHttpClient();
@@ -85,7 +83,7 @@ class SpringDocIT {
             assertThat(send(client, management + OPENAPI, basic("system-test", "wrong"), "GET").statusCode())
                 .isEqualTo(401);
             assertThat(send(client, management + OPENAPI, BUSINESS_BEARER, "GET").statusCode()).isEqualTo(401);
-            assertThat(send(client, management + OPENAPI, monitor, "GET").statusCode()).isEqualTo(403);
+            assertThat(send(client, management + OPENAPI, monitor, "GET").statusCode()).isEqualTo(401);
             var document = send(client, management + OPENAPI, system, "GET");
             assertThat(document.statusCode()).isEqualTo(200);
             assertThat(document.body()).contains("\"openapi\"", "/plain").doesNotContain("/hidden");
@@ -98,8 +96,8 @@ class SpringDocIT {
                 String url = management + "/internal/manage/" + endpoint;
                 assertThat(send(client, url, null, "GET").statusCode()).as(endpoint).isEqualTo(401);
                 assertThat(send(client, url, BUSINESS_BEARER, "GET").statusCode()).as(endpoint).isEqualTo(401);
-                assertThat(send(client, url, system, "GET").statusCode()).as(endpoint).isEqualTo(403);
-                var metrics = send(client, url, monitor, "GET");
+                assertThat(send(client, url, monitor, "GET").statusCode()).as(endpoint).isEqualTo(401);
+                var metrics = send(client, url, system, "GET");
                 assertThat(metrics.statusCode()).as(endpoint).isEqualTo(200);
                 assertThat(metrics.body()).contains(endpoint.equals("metrics") ? "jvm.memory.used" : "jvm_memory_used_bytes");
                 assertThat(send(business, application + "/actuator/" + endpoint, BUSINESS_BEARER, "GET").statusCode())

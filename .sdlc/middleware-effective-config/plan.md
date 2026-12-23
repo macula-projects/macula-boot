@@ -21,6 +21,10 @@ Macula Boot 仓库。另一仓文件列在同名计划，步骤和验证共同�
 - `macula-boot-starters/macula-boot-starter-security/src/main/java/dev/macula/boot/starter/security/config/ManagementSecurityAutoConfiguration.java`
 - `macula-boot-starters/macula-boot-starter-security/src/test/java/dev/macula/boot/starter/security/test/ManagementSecurityAutoConfigurationTest.java`
 
+2026-12-23 反馈涉及的补充文件（Cloud 数据库与 Redis 文件同时在 tenant-middleware-operations 计划内）
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/main/java/dev/macula/boot/starter/cloud/management/MigrationScripts.java`
+- `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starter-cloud-management/src/test/java/dev/macula/boot/starter/cloud/management/MigrationScriptsTest.java`
+
 ## Order of work
 1. 清理上一版未提交的单密钥实现、V6 草稿、JOSE 依赖声明、密钥文件脚本及挂载，恢复原 applicationconfig 的只读脱敏行为。保留原有依赖树已有的 OAuth2 依赖。本次以账号和密码连接，不再生成、下发或录入额外密钥。
 2. 先在 Boot 增加默认关闭、可覆盖的 GET /actuator/middlewareconfig，仅独立管理端口按需启用。macula.security.management.middleware-username 和 middleware-password 必须成对，沿用现有 Basic 和 BCrypt 约束。原安全链仅增加该端点专用账号，文档、监控和新账号互不代用。保留原属性构造兼容。校验单次请求标识，响应禁止缓存和记录。限制字段和大小，绑定当前服务、环境、进程与刷新序号。通过定向验证后本地 install。
@@ -42,3 +46,10 @@ Macula Boot 仓库。另一仓文件列在同名计划，步骤和验证共同�
 
 ## Deviations
 - 实施中 Rain 明确要求账号和密码取代单密钥。以 2026-12-22 确认的新版设计替换密钥相关步骤。文件列表含清理旧草稿的路径。评审达到三轮上限，未追加评审，保留仍适用的三项约束并改用账户隔离测试验证新的边界。
+
+- 平台菜单按现有名称「平台连接」展示。为避免测试数据写到开发环境，真实管理端口和中间件回归使用回环临时设施。Boot 全仓附加测试在独立副本替换旧夹具的固定 Redis 端口并提供临时测试证书，原仓定向测试和打包独立记录。
+- TenantNacosIT 中两个租户原先共用唯一的 namespace 与 group，且用平台保留组验证密码，实际先收到 409。分离两租户配置组，保留平台组拒绝断言，另用合法组验证凭据不会跨目标保留。真实 Nacos 在发布确认后短暂返回旧值，改为限时等待读回相同内容，未重发。补充账号保存、实例注册、读取生效配置、查表和拒绝旧环境参数的端到端验证。
+- 先由 System 初始化临时共享库，再运行 IAM 完整管理测试。IAM 独立安全链用例写入临时日志目录。Cypress 验证使用模拟 HTTP 响应，实际服务链路由 Java 集成测试验证。
+
+- 2026-12-23 Rain 明确各应用自己读取脚本，经管理端口提供给 Governance。本轮补充同路径可选读取清单及单文件，验证应用归属、单次请求、版本一致性、文件名和大小、摘要、旧实例与空目录。常规连接快照不带脚本。实例来源仅预览，保留原发布包执行和导出边界。按用户要求本地 Compose 通过未跟踪的 .env 开启全逻辑库 Redis 范围，保留其他环境和两路选择。元数据分页增加总数，Admin 使用底部页码和独立字段、索引分区。验证隔离 MySQL 和 Redis、管理 HTTP、分页与脚本浏览器交互。未授权更新运行环境。
+- 2026-12-23 Rain 要求把迁移历史、变更脚本和发布包迁移合成「变更历史」。在已核实的同一数据库目标中合并执行历史、应用清单和可选的发布待办，分页保留原记录。Boot 清单补充 Flyway SQL 校验和，供比对可重复脚本。未执行项提示可复制的 Flyway 检查和迁移命令，按版本上限说明影响范围。保留已有发布包授权、导出、预览确认及生产限制，不从实例 SQL 发起执行。专项验证缺包、版本覆盖、校验和变化、失败、历史分页、命令和切换。
