@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from "vitest"
+import {describe, expect, it, vi} from "vitest"
 
 vi.mock("@/utils/request", () => ({
     default: {
@@ -10,40 +10,9 @@ vi.mock("@/utils/request", () => ({
 import http from "@/utils/request"
 import auth from "@/api/model/common/auth"
 import config from "@/config"
+import {commitSession, loadSession, logout, readSession} from "@/utils/adminAuthSession"
 
-describe("systemToken", () => {
-    beforeEach(() => {
-        http.post.mockReset()
-        http.post.mockResolvedValue({access_token: "token"})
-    })
-
-    it("submits password grant as form data without duplicate notifications", async () => {
-        await auth.systemToken.post({
-            grant_type: "password",
-            username: "rain",
-            password: "secret"
-        }, {
-            timeout: 3000,
-            headers: {
-                "X-Request-Source": "login"
-            }
-        })
-
-        expect(http.post).toHaveBeenCalledOnce()
-        const [url, body, requestConfig] = http.post.mock.calls[0]
-        expect(url).toMatch(/\/oauth2\/token$/)
-        expect(body).toBeInstanceOf(URLSearchParams)
-        expect(body.toString()).toBe("grant_type=password&username=rain&password=secret")
-        expect(requestConfig).toMatchObject({
-            showErrorNotification: false,
-            timeout: 3000,
-            headers: {
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-Request-Source": "login"
-            }
-        })
-    })
-
+describe("Admin API", () => {
     it("loads user and menu data through the admin BFF route", async () => {
         http.get.mockResolvedValue({success: true})
 
@@ -56,4 +25,39 @@ describe("systemToken", () => {
         expect(http.get).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/admin\/api\/v1\/users\/me$/))
         expect(http.get).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/admin\/api\/v1\/menus\/routes$/))
     })
+})
+
+it("logs out with the CSRF value from the same-origin session", async () => {
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({user: "fixture", csrf: "csrf-value"})))
+        .mockResolvedValueOnce(new Response(null, {status: 204}))
+    vi.stubGlobal("fetch", fetch)
+    try {
+        commitSession(await loadSession())
+        await logout()
+        expect(fetch).toHaveBeenLastCalledWith("/bff/logout", expect.objectContaining({
+            method: "POST", credentials: "same-origin", headers: {"X-BFF-CSRF": "csrf-value"}
+        }))
+        expect(readSession()).toBeNull()
+    } finally {
+        vi.unstubAllGlobals()
+    }
+})
+
+it("uses the BFF logout capability without adding an IAM frontend URL", async () => {
+    const target = "http://iam.example/logout?client_id=admin"
+    const assign = vi.fn()
+    const fetch = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({user:"fixture",csrf:"csrf-value"})))
+        .mockResolvedValueOnce(new Response(null,{status:204,headers:{"X-BFF-Logout-Url":target}}))
+    vi.stubGlobal("fetch",fetch)
+    vi.stubGlobal("location",{origin:"http://localhost",assign})
+    try {
+        commitSession(await loadSession())
+        expect(await logout()).toBe(target)
+        expect(assign).not.toHaveBeenCalled()
+        expect(readSession()).toBeNull()
+    } finally {
+        vi.unstubAllGlobals()
+    }
 })

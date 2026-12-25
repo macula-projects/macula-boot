@@ -59,8 +59,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfEnvironmentVariable(named = "MACULA_BFF_REDIS_PORT", matches = "[0-9]+")
 class BffMultiSpaGatewayIT {
 
-    private static final Spa ADMIN = new Spa("admin", "https://localhost:5173", "https://localhost:5173");
-    private static final Spa PORTAL = new Spa("portal", "https://localhost:5174", "https://localhost:5174");
+    private static final Spa ADMIN = new Spa("admin", "https://spa.example.test:5173", "https://spa.example.test:5173");
+    private static final Spa PORTAL = new Spa("portal", "https://spa.example.test:5174", "https://spa.example.test:5174");
     private static final Spa NORMALIZED = new Spa("normalized", "https://NORMALIZED.example.test:443",
             "https://normalized.example.test");
     private static final List<Spa> CLIENTS = List.of(ADMIN, PORTAL, NORMALIZED);
@@ -128,14 +128,19 @@ class BffMultiSpaGatewayIT {
                     .header(HttpHeaders.ORIGIN, ADMIN.origin()).header(BffProperties.CSRF_HEADER, adminCsrf)
                     .cookies(cookies -> sendCookies(cookies, adminSession, portalSession))
                     .exchange().expectStatus().isNoContent()
-                    .expectCookie().valueEquals(ADMIN.sessionCookie(), "")
-                    .expectCookie().maxAge(ADMIN.sessionCookie(), Duration.ZERO)
+                    .expectHeader().value("X-BFF-Logout-Url", value -> assertThat(value).contains("/logout?client_id="))
+                    .expectCookie().valueEquals(adminSession.getName(), "")
+                    .expectCookie().maxAge(adminSession.getName(), Duration.ZERO)
                     .expectCookie().doesNotExist(PORTAL.sessionCookie());
             client.get().uri(BffProperties.SESSION).header(HttpHeaders.HOST, ADMIN.host())
                     .cookies(cookies -> sendCookies(cookies, adminSession, portalSession))
                     .exchange().expectStatus().isUnauthorized();
             assertThat(readSession(client, PORTAL, adminSession, portalSession)).isEqualTo(portalCsrf);
-            client.get().uri(API).header(HttpHeaders.HOST, "localhost:5199")
+            client.post().uri(BffProperties.LOGOUT + "?scope=local").header(HttpHeaders.HOST, PORTAL.host())
+                    .header(HttpHeaders.ORIGIN, PORTAL.origin()).header(BffProperties.CSRF_HEADER, portalCsrf)
+                    .cookies(cookies -> sendCookies(cookies, adminSession, portalSession))
+                    .exchange().expectStatus().isNoContent().expectHeader().doesNotExist("X-BFF-Logout-Url");
+            client.get().uri(API).header(HttpHeaders.HOST, "spa.example.test:5199")
                     .headers(headers -> headers.setBearerAuth(iam.latestAccessToken()))
                     .exchange().expectStatus().isOk().expectBody().jsonPath("$.user").isEqualTo(PORTAL.user());
         }
@@ -143,8 +148,8 @@ class BffMultiSpaGatewayIT {
 
     /** 证明 Host 选择不受转发头影响，默认 HTTPS 端口使用浏览器公开 Origin。 */
     private void assertHostBoundary(WebTestClient client) {
-        client.get().uri(BffProperties.LOGIN).header(HttpHeaders.HOST, "localhost:5199")
-                .header("Forwarded", "proto=https;host=\"localhost:5173\"")
+        client.get().uri(BffProperties.LOGIN).header(HttpHeaders.HOST, "spa.example.test:5199")
+                .header("Forwarded", "proto=https;host=\"spa.example.test:5173\"")
                 .header("X-Forwarded-Host", ADMIN.host()).header("X-Forwarded-Port", "5173")
                 .header("X-Forwarded-Proto", "https").exchange().expectStatus().isNotFound();
         client.get().uri(BffProperties.LOGIN).header(HttpHeaders.HOST, ADMIN.host())
@@ -167,7 +172,7 @@ class BffMultiSpaGatewayIT {
         URI location = login.getResponseHeaders().getLocation();
         assertThat(parameter(location, "client_id")).isEqualTo(spa.clientId());
         assertThat(parameter(location, "redirect_uri")).isEqualTo(spa.callback().toString());
-        URI callback = WebTestClient.bindToServer().build().get().uri(location)
+        URI callback = WebTestClient.bindToServer().build().get().uri(BffTestAuthorizationServer.fixtureUri(location))
                 .exchange().expectStatus().isFound().returnResult(Void.class).getResponseHeaders().getLocation();
         assertThat(callback.resolve(BffProperties.CALLBACK)).isEqualTo(spa.callback());
         return new Login(cookie, callback);
@@ -283,8 +288,9 @@ class BffMultiSpaGatewayIT {
             options.add(prefix + "origin=" + spa.configuredOrigin());
             options.add(prefix + "oauth.client-id=" + spa.clientId());
             options.add(prefix + "oauth.client-secret=" + spa.secret());
-            options.add(prefix + "oauth.authorization-uri=" + iam.origin() + "/oauth2/authorize");
-            options.add(prefix + "oauth.token-uri=" + iam.origin() + "/oauth2/token");
+            options.add(prefix + "oauth.authorization-uri=" + iam.authorizationUri());
+            options.add(prefix + "oauth.token-uri=" + iam.tokenUri());
+            options.add(prefix + "oauth.logout-uri=" + URI.create(iam.authorizationUri()).resolve("/logout"));
         }
         var context = new SpringApplicationBuilder(BffGatewayIT.Gateway.class).web(WebApplicationType.REACTIVE)
                 .run(options.toArray(String[]::new));

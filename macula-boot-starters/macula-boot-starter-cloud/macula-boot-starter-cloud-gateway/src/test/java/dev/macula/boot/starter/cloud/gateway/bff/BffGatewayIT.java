@@ -27,6 +27,12 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.proc.SecurityContext;
 import cn.hutool.core.util.HexUtil;
 import cn.hutool.crypto.SmUtil;
 import cn.hutool.crypto.asymmetric.KeyType;
@@ -80,6 +86,41 @@ class BffGatewayIT {
     private static final String LOCAL_PATH = "/local-only";
     private static final String FIXTURE_PEER_OVERRIDE = "X-Bff-Fixture-Peer-Override";
 
+    /** HTTP Origin 可完成登录、会话读取和带 CSRF 的登出，Cookie 属性与配置一致。 */
+    @Test
+    void configuredHttpOriginCompletesLoginAndLogout() throws Exception {
+        String origin = "http://spa.example.test";
+        try (var iam = new BffTestAuthorizationServer(0, "fixture-secret");
+                var context = gateway(iam, "bff-http-" + UUID.randomUUID(), 0, origin, "fixture-secret")) {
+            var client = web(context);
+            var login = client.get().uri(BffProperties.LOGIN).header(HttpHeaders.HOST, HOST).exchange()
+                    .expectStatus().isSeeOther().returnResult(Void.class);
+            var loginCookie = login.getResponseCookies().getFirst("macula-bff-login");
+            assertThat(loginCookie.isSecure()).isFalse();
+            assertThat(loginCookie.isHttpOnly()).isTrue();
+            URI callback = WebTestClient.bindToServer().build().get()
+                    .uri(BffTestAuthorizationServer.fixtureUri(login.getResponseHeaders().getLocation()))
+                    .exchange().expectStatus().isFound().returnResult(Void.class).getResponseHeaders().getLocation();
+            assertThat(callback.toString()).startsWith(origin + BffProperties.CALLBACK);
+            var completed = client.get().uri(callback.getRawPath() + "?" + callback.getRawQuery())
+                    .header(HttpHeaders.HOST, HOST).cookie(loginCookie.getName(), loginCookie.getValue())
+                    .exchange().expectStatus().isSeeOther().expectHeader().location(origin + "/").returnResult(Void.class);
+            var session = completed.getResponseCookies().getFirst("macula-bff");
+            assertThat(session.isSecure()).isFalse();
+            assertThat(session.isHttpOnly()).isTrue();
+            var current = client.get().uri(BffProperties.SESSION).header(HttpHeaders.HOST, HOST)
+                    .cookie(session.getName(), session.getValue()).exchange().expectStatus().isOk()
+                    .expectBody(Map.class).returnResult().getResponseBody();
+            client.post().uri(BffProperties.LOGOUT).header(HttpHeaders.HOST, HOST).header(HttpHeaders.ORIGIN, origin)
+                    .cookie(session.getName(), session.getValue()).exchange().expectStatus().isForbidden();
+            var logout = client.post().uri(BffProperties.LOGOUT).header(HttpHeaders.HOST, HOST)
+                    .header(HttpHeaders.ORIGIN, origin).header(BffProperties.CSRF_HEADER, current.get("csrf").toString())
+                    .cookie(session.getName(), session.getValue()).exchange().expectStatus().isNoContent().returnResult(Void.class);
+            assertThat(logout.getResponseCookies().getFirst(session.getName()).getMaxAge()).isZero();
+            assertThat(logout.getResponseCookies().getFirst(session.getName()).isSecure()).isFalse();
+        }
+    }
+
     /** 登录事务和刷新在两副本间共享，补验后沿原路由转发内部 JWT。 */
     @Test
     void sameOriginLoginAndProxyAcrossTwoGatewayReplicas() throws Exception {
@@ -98,7 +139,8 @@ class BffGatewayIT {
             var loginCookie = login.getResponseCookies().getFirst(BffProperties.LOGIN_COOKIE);
             assertThat(loginCookie.getSameSite()).isEqualTo("Lax");
             URI authorize = login.getResponseHeaders().getLocation();
-            URI callback = WebTestClient.bindToServer().build().get().uri(authorize).exchange().expectStatus().isFound()
+            URI callback = WebTestClient.bindToServer().build().get().uri(BffTestAuthorizationServer.fixtureUri(authorize))
+                    .exchange().expectStatus().isFound()
                     .returnResult(Void.class).getResponseHeaders().getLocation();
             var completed = b.get().uri(callback.getRawPath() + "?" + callback.getRawQuery())
                     .header(HttpHeaders.HOST, HOST).header("Sec-Fetch-Site", "cross-site")
@@ -278,8 +320,8 @@ class BffGatewayIT {
                 "--macula.gateway.bff.origin=" + origin,
                 "--macula.gateway.bff.oauth.client-id=" + BffTestAuthorizationServer.CLIENT,
                 "--macula.gateway.bff.oauth.client-secret=" + secret,
-                "--macula.gateway.bff.oauth.authorization-uri=" + iam.origin() + "/oauth2/authorize",
-                "--macula.gateway.bff.oauth.token-uri=" + iam.origin() + "/oauth2/token",
+                "--macula.gateway.bff.oauth.authorization-uri=" + iam.authorizationUri(),
+                "--macula.gateway.bff.oauth.token-uri=" + iam.tokenUri(),
                 "--macula.gateway.protect-urls.sensitive[fixture][0]=" + API,
                 "--macula.gateway.security.ignore-urls[0]=" + BffTestAuthorizationServer.PLAIN_PATH,
                 "--macula.gateway.force-crypto=true",
@@ -333,6 +375,12 @@ class BffGatewayIT {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     static class Gateway {
+        /** 使用仅在本次测试进程中存在的签名密钥，避免依赖本机或部署环境的密钥库。 */
+        @Bean
+        JWKSource<SecurityContext> fixtureSigningKeys() throws JOSEException {
+            return new ImmutableJWKSet<>(new JWKSet(new RSAKeyGenerator(2048).keyID("fixture").generate()));
+        }
+
         /** 安装和生产保护配置端点及过滤器一致的测试加解密服务。 */
         @Bean
         CryptoService fixtureCryptoService() {

@@ -23,6 +23,9 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -34,9 +37,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+
 import com.nimbusds.jwt.SignedJWT;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import dev.macula.boot.constants.SecurityConstants;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -59,7 +67,14 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     static final String USER = "spa-fixture-user";
     static final String UNAVAILABLE_TOKEN = "fixture-introspection-unavailable";
 
+    // Reactor Netty 在进程内复用 TLS 上下文，多个测试服务应共用同一张临时证书。
+    private static Path testStore;
+    private static final String STORE_PASSWORD = BffSessionService.secret();
+
     private final HttpServer server;
+    private final HttpsServer tokenServer;
+    private final String priorStore = System.getProperty("javax.net.ssl.trustStore");
+    private final String priorPassword = System.getProperty("javax.net.ssl.trustStorePassword");
     private final Map<String, Client> clients;
     private final Map<String, Map<String, String>> grants = new ConcurrentHashMap<>();
     private final Map<String, AccessToken> tokens = new ConcurrentHashMap<>();
@@ -69,16 +84,19 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     private final AtomicReference<String> latestToken = new AtomicReference<>();
 
     /** 启动兼容已有单客户端测试的 IAM 及 API 服务。 */
-    BffTestAuthorizationServer(int port, String clientSecret) throws IOException {
+    BffTestAuthorizationServer(int port, String clientSecret) throws Exception {
         this(port, Map.of(CLIENT, new Client(clientSecret, null, USER)));
     }
 
     /** 在回环地址启动支持独立 OAuth 客户端及精确回调的测试服务。 */
-    BffTestAuthorizationServer(int port, Map<String, Client> clients) throws IOException {
+    BffTestAuthorizationServer(int port, Map<String, Client> clients) throws Exception {
         this.clients = Map.copyOf(clients);
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/oauth2/authorize", this::authorize);
-        server.createContext("/oauth2/token", this::token);
+        tokenServer = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        tokenServer.setHttpsConfigurator(new HttpsConfigurator(tokenContext()));
+        tokenServer.createContext("/oauth2/token", this::token);
+        tokenServer.start();
         server.createContext("/oauth2/introspect", this::introspect);
         server.createContext("/oauth2/mfa/gateway/check", this::challenge);
         server.createContext("/oauth2/mfa/gateway/verify", this::verify);
@@ -92,6 +110,56 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     /** 返回测试服务的固定目标 Origin。 */
     String origin() {
         return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    /** 模拟代理发布的 HTTPS 授权端点，与监听器共享随机端口。 */
+    String authorizationUri() {
+        return "https://iam.example.test:" + server.getAddress().getPort() + "/oauth2/authorize";
+    }
+
+    /** 仅在集成测试 JVM 中信任临时签发的回环证书，实际请求仍校验证书和主机。 */
+    private static synchronized SSLContext tokenContext() throws Exception {
+        if (testStore == null) {
+            testStore = createStore();
+        }
+        var keys = KeyStore.getInstance(testStore.toFile(), STORE_PASSWORD.toCharArray());
+        var managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        managers.init(keys, STORE_PASSWORD.toCharArray());
+        var context = SSLContext.getInstance("TLS");
+        context.init(managers.getKeyManagers(), null, null);
+        System.setProperty("javax.net.ssl.trustStore", testStore.toString());
+        System.setProperty("javax.net.ssl.trustStorePassword", STORE_PASSWORD);
+        return context;
+    }
+
+    /** 由当前 JDK 创建一次性测试证书和密钥库，进程退出时删除。 */
+    private static Path createStore() throws Exception {
+        Path directory = Files.createTempDirectory("bff-tls-");
+        Path store = directory.resolve("fixture.p12");
+        directory.toFile().deleteOnExit();
+        store.toFile().deleteOnExit();
+        var tool = Path.of(System.getProperty("java.home"), "bin", "keytool");
+        var process = new ProcessBuilder(tool.toString(), "-genkeypair", "-alias", "iam", "-keyalg", "RSA",
+                "-keystore", store.toString(), "-storetype", "PKCS12", "-storepass", STORE_PASSWORD,
+                "-dname", "CN=localhost", "-ext", "SAN=ip:127.0.0.1").inheritIO().start();
+        if (process.waitFor() != 0) {
+            throw new IOException("Cannot generate test IAM certificate");
+        }
+        return store;
+    }
+
+    /** 换票和刷新经真实 HTTPS 连接访问测试 IAM。 */
+    String tokenUri() {
+        return "https://127.0.0.1:" + tokenServer.getAddress().getPort() + "/oauth2/token";
+    }
+
+    /** 验证浏览器收到的完整授权入口，再把路径和查询交给隔离的测试服务。 */
+    static URI fixtureUri(URI location) {
+        if (!"https".equals(location.getScheme()) || !"iam.example.test".equals(location.getHost())
+                || !"/oauth2/authorize".equals(location.getRawPath())) {
+            throw new AssertionError("Unexpected authorization endpoint");
+        }
+        return URI.create("http://127.0.0.1:" + location.getPort() + location.getRawPath() + "?" + location.getRawQuery());
     }
 
     /** 返回处理成功的续期次数。 */
@@ -160,6 +228,8 @@ final class BffTestAuthorizationServer implements AutoCloseable {
             send(exchange, 400, Map.of("error", "invalid_grant"));
         }
     }
+
+
 
     /** 构造应由对应机密 OAuth 客户端提供的 Basic 凭据。 */
     private String basicCredentials(String clientId, String secret) {
@@ -303,5 +373,17 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+        tokenServer.stop(0);
+        restore("javax.net.ssl.trustStore", priorStore);
+        restore("javax.net.ssl.trustStorePassword", priorPassword);
+    }
+
+    /** 测试完成后恢复 JVM 原有的证书配置。 */
+    private static void restore(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
     }
 }

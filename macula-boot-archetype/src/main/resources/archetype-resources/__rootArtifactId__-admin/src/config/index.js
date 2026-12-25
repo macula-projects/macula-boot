@@ -31,30 +31,11 @@ const DEFAULT_CONFIG = {
     //接口地址
     API_URL: import.meta.env.DEV && import.meta.env.VITE_APP_PROXY === 'true' ? "/api" : (import.meta.env.VITE_APP_API_BASEURL || "/api"),
 
-    //外部 Macula Cloud IAM 地址，不经过 Vite/Nginx 代理
-    IAM_URL: import.meta.env.MACULA_CLOUD_IAM_URL || "http://127.0.0.1:9010",
-
-    OAUTH_CLIENT_ID: import.meta.env.VITE_APP_OAUTH_CLIENT_ID,
-
-    OAUTH_CLIENT_SECRET: import.meta.env.VITE_APP_OAUTH_CLIENT_SECRET,
-
-    OAUTH_SCOPE: import.meta.env.VITE_APP_OAUTH_SCOPE || "message.read message.write userinfo",
-
-    DEMO_USERNAME: import.meta.env.VITE_APP_DEMO_USERNAME || "admin",
-
-    DEMO_PASSWORD: import.meta.env.VITE_APP_DEMO_PASSWORD || "admin",
-
     //请求超时
     TIMEOUT: 10000,
 
-    //TokenName
-    TOKEN_NAME: "Authorization",
-
     //TenantId
     TENANT_ID: "tenantId",
-
-    //Token前缀，注意最后有个空格，如不需要需设置空字符串
-    TOKEN_PREFIX: "Bearer ",
 
     //追加其他头
     HEADERS: {},

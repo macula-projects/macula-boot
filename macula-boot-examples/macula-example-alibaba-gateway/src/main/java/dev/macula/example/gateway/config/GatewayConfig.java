@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.reactor.netty.NettyReactiveWebServerFactory;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.server.reactive.HttpHandler;
 
 import jakarta.annotation.PostConstruct;
@@ -33,6 +34,7 @@ import jakarta.annotation.PreDestroy;
  * @since 5.0.0
  */
 @Configuration
+@Profile("!docker")
 public class GatewayConfig {
 
     private final HttpHandler httpHandler;

@@ -38,7 +38,6 @@ export default defineConfig(({mode}) => {
     const env = {
         ...Object.fromEntries(Object.entries(mergedEnv).filter(([key]) => key.startsWith('VITE_APP_')))
     };
-    const iamUrl = mergedEnv.MACULA_CLOUD_IAM_URL || 'http://127.0.0.1:9010';
     Object.assign(process.env, env);
 
     return {
@@ -46,8 +45,7 @@ export default defineConfig(({mode}) => {
     define: {
         __VUE_I18N_FULL_INSTALL__: true,
         __VUE_I18N_LEGACY_API__: true,
-        __INTLIFY_PROD_DEVTOOLS__: false,
-        'import.meta.env.MACULA_CLOUD_IAM_URL': JSON.stringify(iamUrl)
+        __INTLIFY_PROD_DEVTOOLS__: false
     },
 
     resolve: {
@@ -93,9 +91,10 @@ export default defineConfig(({mode}) => {
         open: true,
         proxy: {
             // https://cn.vitejs.dev/config/#server-proxy
+            '/bff': {target: env.VITE_APP_GATEWAY_PROXY_TARGET || 'http://127.0.0.1:6000', changeOrigin: false},
             '/api': {
                 target: env.VITE_APP_GATEWAY_PROXY_TARGET || 'http://127.0.0.1:6000',
-                changeOrigin: true,
+                changeOrigin: false,
                 rewrite: (p) => p.replace(/^\/api/, '')
             }
         },

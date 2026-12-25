@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+import {AUTH_KEYS, clearAuth, commitSession, loadSession, onAuthCleared, readSession} from '@/utils/adminAuthSession'
 import {createRouter, createWebHashHistory} from 'vue-router';
 import {ElNotification} from 'element-plus';
 import config from "@/config"
@@ -22,6 +23,7 @@ import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
 import tool from '@/utils/tool';
 import systemRouter from './systemRouter';
+import auth from '@/api/model/common/auth';
 import userRoutes from '@/config/route';
 import {beforeEach, afterEach} from './scrollBehavior';
 
@@ -54,14 +56,19 @@ document.title = config.APP_NAME
 
 //判断是否已加载过动态/静态路由
 var isGetRouter = false;
+tool.cookie.remove('TOKEN')
+onAuthCleared(() => {
+    isGetRouter = false
+    for (const key of AUTH_KEYS) tool.data.remove(key)
+    if (router.currentRoute.value.path !== '/login') router.replace('/login')
+})
+
 
 router.beforeEach(async (to, from, next) => {
 
     NProgress.start()
     //动态标题
     document.title = to.meta.title ? `${to.meta.title} - ${config.APP_NAME}` : `${config.APP_NAME}`
-
-    let token = tool.cookie.get("TOKEN");
 
     if (to.path === "/login") {
         //删除路由(替换当前layout路由)
@@ -73,16 +80,26 @@ router.beforeEach(async (to, from, next) => {
         return false;
     }
 
-    if (routes.findIndex(r => r.path === to.path) >= 0) {
-        next();
-        return false;
-    }
-
-    if (!token) {
-        next({
-            path: '/login'
-        });
-        return false;
+    if (['/user_register', '/reset_password'].includes(to.path)) return next()
+    if (!readSession()) {
+        try {
+            const session = await loadSession()
+            const user = await auth.getUserInfo.get()
+            const routes = await auth.getRoutes.get()
+            if (!user?.success || !Array.isArray(user.data?.roles) || !routes?.success || !Array.isArray(routes.data)) {
+                throw new Error('用户信息或菜单加载失败')
+            }
+            const menu = tool.treeFilter(routes.data, node => !node.meta?.roles?.length ||
+                node.meta.roles.some(role => user.data.roles.includes(role)))
+            commitSession(session)
+            tool.data.set('USER_INFO', user.data)
+            tool.data.set('PERMISSIONS', user.data.perms || [])
+            tool.data.set('MENU', menu)
+        } catch (error) {
+            if (readSession()) clearAuth()
+            else for (const key of AUTH_KEYS) tool.data.remove(key)
+            return next({path: '/login', query: error.status === 401 ? {} : {reason: 'unavailable'}})
+        }
     }
 
     //整页路由处理

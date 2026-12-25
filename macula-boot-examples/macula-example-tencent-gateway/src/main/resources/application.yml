@@ -56,7 +56,7 @@ spring:
         opaquetoken:
           client-id: e4da4a32-592b-46f0-ae1d-784310e88423
           client-secret: secret
-          introspection-uri: ${OAUTH2_INTROSPECTION_URI:http://127.0.0.1:9010/oauth2/introspect}
+          introspection-uri: ${IAM_ISSUER_URI:http://127.0.0.1:9010}/oauth2/introspect
   reactor:
     context-propagation: auto
 

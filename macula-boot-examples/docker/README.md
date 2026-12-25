@@ -17,7 +17,9 @@ cp .env.example .env
 ./scripts/compose.sh config all
 ```
 
-`.env` 可覆盖镜像、宿主机端口、Nacos `NACOS_NAMESPACE`/`NACOS_USERNAME`/`NACOS_PASSWORD`、外部 Macula Cloud IAM 地址和本地示例密码，已被 Git 忽略。完整容器模式下 Gateway 通过 `MACULA_CLOUD_IAM_URL` 访问外部 IAM，默认使用 Docker Desktop/host-gateway 可达的 `http://host.docker.internal:9010`。本地 Nacos 关闭鉴权，客户端默认使用 `nacos/nacos`；独立的 `mysql-init` 服务补建缺失的 `nacos` 用户与 `ROLE_ADMIN` 角色，与 macula-cloud/deploy 一致。这套配置仅供回环地址绑定的本地示例使用，禁止复用于共享环境或生产环境。
+`.env` 可覆盖镜像、宿主机端口、Nacos `NACOS_NAMESPACE`/`NACOS_USERNAME`/`NACOS_PASSWORD`、外部 Macula Cloud IAM 地址和本地示例密码，已被 Git 忽略。Gateway 使用 `IAM_ISSUER_URI` 拼接 `/oauth2/introspect`。本地 Nacos 关闭鉴权，客户端默认使用 `nacos/nacos`；独立的 `mysql-init` 服务补建缺失的 `nacos` 用户与 `ROLE_ADMIN` 角色，与 macula-cloud/deploy 一致。这套配置仅供回环地址绑定的本地示例使用，禁止复用于共享环境或生产环境。
+
+Kiri 按 `<服务名>.<Compose 项目名>.kiri.local` 提供 HTTPS。下文使用默认项目名。修改项目名后同步更新访问地址和 `GATEWAY_PUBLIC_ORIGIN`。其他编排环境需提供等效 HTTPS 入口。`IAM_ISSUER_URI` 是容器可达、证书受信任的 IAM HTTPS 入口。
 
 已有 `.env` 若曾将 `NACOS_USERNAME`、`NACOS_PASSWORD` 改为空，请恢复为 `nacos`；应用容器需重新创建才能读取新环境变量。初始化仅补建固定的本地示例用户，不覆盖已有用户密码；自定义客户端凭据必须对应实际存在的用户，设置环境变量不会自动创建自定义账号或开启鉴权。
 
@@ -55,10 +57,10 @@ docker compose --env-file .env --profile alibaba run --rm --no-deps mysql-init
 先验证普通 gateway -> consumer 访问：
 
 ```shell
-curl --get 'http://127.0.0.1:5099/consumer/api/v1/consumer/plain' --data-urlencode 'str=hello'
+curl --get 'https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/plain' --data-urlencode 'str=hello'
 ```
 
-加密签名的 gateway -> consumer -> provider 链路使用 `http://127.0.0.1:5099/crypto-demo/index.html` 中的 GET 表单；保护接口不再支持缺加密签名头的明文 curl。
+加密签名的 gateway -> consumer -> provider 链路使用 `https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/crypto-demo/index.html` 中的 GET 表单；保护接口不再支持缺加密签名头的明文 curl。
 
 启动 Tencent 链路：
 
@@ -69,7 +71,7 @@ curl --get 'http://127.0.0.1:5099/consumer/api/v1/consumer/plain' --data-urlenco
 验证 gateway -> consumer -> provider：
 
 ```shell
-curl "http://127.0.0.1:4000/consumer/api/v1/consumer/echo"
+curl "https://macula-example-tencent-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/echo"
 ```
 
 同时启动两条链路：
@@ -161,7 +163,7 @@ Loki `33100`、Tempo `33200`，均只绑定 `127.0.0.1`。验证配置与端到�
 docker compose -f docker-compose.yml -f observability/docker-compose.observability.yml \
   --profile alibaba config
 observability/verify-observability.sh \
-  "http://127.0.0.1:5099/consumer/api/v1/consumer/echo/demo?str=hello"
+  "https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/echo/demo?str=hello"
 ```
 
 脚本需要 Node.js 18+、curl 和 jq，并复用 Gateway 样板 request.js 自动加密签名；实际 Web Crypto 支持以当前 Node 版本为准。脚本针对 Alibaba 的确定性回声链路，读取响应 `x-traceId`，随后校验 Tempo 中的链路、Loki 中同一
@@ -220,8 +222,8 @@ Collector、Loki 和 Tempo 的运行镜像不包含 HTTP 客户端，因此 over
 | Polaris discovery gRPC | `grpc://127.0.0.1:38091` |
 | Polaris config gRPC | `grpc://127.0.0.1:38093` |
 | Polaris Nacos 兼容 HTTP / gRPC | `127.0.0.1:38849` / `127.0.0.1:39849` |
-| Alibaba Gateway | `http://127.0.0.1:5099` / `https://127.0.0.1:5443` |
-| Tencent Gateway | `http://127.0.0.1:4000` |
+| Alibaba Gateway | `https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local` |
+| Tencent Gateway | `https://macula-example-tencent-gateway.macula-boot-examples.kiri.local` |
 | Collector OTLP/HTTP | `http://127.0.0.1:34318` |
 | Prometheus / Loki / Tempo | `39090` / `33100` / `33200` |
 

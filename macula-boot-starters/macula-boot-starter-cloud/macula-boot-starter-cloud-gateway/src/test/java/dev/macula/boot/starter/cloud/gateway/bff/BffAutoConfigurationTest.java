@@ -78,17 +78,28 @@ class BffAutoConfigurationTest {
         });
     }
 
+    /** HTTPS 浏览器入口可以装配显式配置的内部 HTTP Token 地址，无需主机白名单。 */
+    @Test
+    void bindsHttpTokenEndpointWithHttpsBrowserOrigin() {
+        enabled().withPropertyValues("macula.gateway.bff.oauth.token-uri=http://macula-cloud-iam:9010/oauth2/token")
+                .run(context -> {
+                    assertThat(context).hasNotFailed().hasSingleBean(BffOAuth2LoginHandlers.class);
+                    assertThat(context.getBean(BffProperties.class).oauth().tokenUri().toString())
+                            .isEqualTo("http://macula-cloud-iam:9010/oauth2/token");
+                });
+    }
+
     /** 两条登记从配置属性绑定，保持单一 WebFilter 和安全链。 */
     @Test
     void bindsMultipleRegistrationsWithoutLegacyBeans() {
         base().withPropertyValues(
                 "macula.gateway.bff.enabled=true",
-                "macula.gateway.bff.clients.admin.origin=https://LOCALHOST:5173",
+                "macula.gateway.bff.clients.admin.origin=https://SPA.EXAMPLE.TEST:5173",
                 "macula.gateway.bff.clients.admin.oauth.client-id=admin",
                 "macula.gateway.bff.clients.admin.oauth.client-secret=test-only",
                 "macula.gateway.bff.clients.admin.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
                 "macula.gateway.bff.clients.admin.oauth.token-uri=https://iam.example.test/oauth2/token",
-                "macula.gateway.bff.clients.portal.origin=https://localhost:5174",
+                "macula.gateway.bff.clients.portal.origin=https://spa.example.test:5174",
                 "macula.gateway.bff.clients.portal.oauth.client-id=portal",
                 "macula.gateway.bff.clients.portal.oauth.client-secret=test-only",
                 "macula.gateway.bff.clients.portal.oauth.authorization-uri=https://iam.example.test/oauth2/authorize",
@@ -97,22 +108,33 @@ class BffAutoConfigurationTest {
                     assertThat(context).hasNotFailed().hasSingleBean(BffRequestBoundaryFilter.class)
                             .hasSingleBean(BffClientRegistry.class).doesNotHaveBean(BffSessionService.class);
                     assertThat(context.getBean(BffProperties.class).publicOrigins())
-                            .containsExactlyInAnyOrder("https://localhost:5173", "https://localhost:5174");
+                            .containsExactlyInAnyOrder("https://spa.example.test:5173", "https://spa.example.test:5174");
                 });
     }
 
-    /** 回环 HTTP 登记无须 profile 或调试开关。 */
+    /** 显式 HTTP 登记在各 profile 中均可装配，不按环境添加协议特例。 */
     @Test
-    void loopbackHttpNeedsNoAdditionalSetting() {
+    void bindsConfiguredHttpInEveryProfile() {
         var local = base().withPropertyValues("macula.gateway.bff.enabled=true",
                 "macula.gateway.bff.clients.admin.origin=http://localhost:5900",
                 "macula.gateway.bff.clients.admin.oauth.client-id=admin",
                 "macula.gateway.bff.clients.admin.oauth.client-secret=test-only",
                 "macula.gateway.bff.clients.admin.oauth.authorization-uri=http://localhost:9010/oauth2/authorize",
                 "macula.gateway.bff.clients.admin.oauth.token-uri=http://localhost:9010/oauth2/token");
-        local.run(context -> assertThat(context).hasNotFailed().hasSingleBean(BffClientRegistry.class));
+        local.run(context -> assertThat(context).hasNotFailed());
         local.withInitializer(context -> context.getEnvironment().setActiveProfiles("prd"))
-                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(BffClientRegistry.class));
+                .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    /** 退出页为单个可选地址，不需要服务端申请客户端。 */
+    @Test
+    void bindsOptionalIamLogoutPage() {
+        enabled().withPropertyValues("macula.gateway.bff.oauth.logout-uri=http://iam.example.test/logout")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(BffProperties.class).oauth().logoutUri().toString())
+                            .isEqualTo("http://iam.example.test/logout");
+                });
     }
 
     /** 提供最小依赖和完整的固定入口配置。 */

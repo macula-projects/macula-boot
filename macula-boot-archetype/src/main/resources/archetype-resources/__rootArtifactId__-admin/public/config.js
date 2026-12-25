@@ -24,7 +24,4 @@ const APP_CONFIG = {
 
     //业务接口固定使用同源 Nginx 代理
     //API_URL: "/api",
-
-    //外部 IAM 地址；容器模式由运行时的 MACULA_CLOUD_IAM_URL 提供
-    //IAM_URL: "https://iam.example.com"
 }

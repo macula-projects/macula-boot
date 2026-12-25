@@ -90,7 +90,7 @@ public class AddJwtGlobalFilter implements GlobalFilter, Ordered {
 
     private final RedisTemplate<String, Object> redisTemplate;
 
-    @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri:http://127.0.0.1:9010}")
+    @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri:${IAM_ISSUER_URI:}}")
     private String issuerUri;
 
     /**
@@ -195,8 +195,8 @@ public class AddJwtGlobalFilter implements GlobalFilter, Ordered {
         if (!principal.getAttributes().containsKey(SecurityConstants.JWT_DATASCOPE_KEY)) {
             jwtClaimBuilder.claim(SecurityConstants.JWT_DATASCOPE_KEY, 0);
         }
-        // 已有 issuer 保持原值，缺省时使用网关配置的签发者。
-        if (!principal.getAttributes().containsKey(JWTClaimNames.ISSUER)) {
+        // 保留原始 issuer。仅用部署明确配置的签发者补齐，避免把本机地址写入下游 JWT。
+        if (!principal.getAttributes().containsKey(JWTClaimNames.ISSUER) && issuerUri != null && !issuerUri.isBlank()) {
             jwtClaimBuilder.claim(JWTClaimNames.ISSUER, issuerUri);
         }
         // 在标准缺省值补齐后允许应用定制 claims。

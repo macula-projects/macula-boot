@@ -18,7 +18,7 @@ mvn -pl macula-boot-examples/macula-example-alibaba-gateway -am install -DskipTe
 mvn -f macula-boot-examples/macula-example-alibaba-gateway/pom.xml spring-boot:run
 ```
 
-local 环境可通过 `NACOS_SERVER_PORT` 覆盖 Nacos 端口，共享环境可通过 `NACOS_SERVER_ADDR` 覆盖完整地址；命名空间和认证使用 `NACOS_NAMESPACE`、`NACOS_USERNAME`、`NACOS_PASSWORD`。IDE 与 Docker 统一监听 HTTP `5099` 和 HTTPS `5443`；HTTP 端口可通过 `SERVER_HTTP_PORT` 覆盖。Compose 映射和健康检查使用相同的 `5099` 端口。
+local 环境可通过 `NACOS_SERVER_PORT` 覆盖 Nacos 端口，共享环境可通过 `NACOS_SERVER_ADDR` 覆盖完整地址；命名空间和认证使用 `NACOS_NAMESPACE`、`NACOS_USERNAME`、`NACOS_PASSWORD`。IDE 保留 HTTPS 5443 和 HTTP 5099；Docker 由 Kiri 或可信反向代理提供 HTTPS，容器只监听 5099。
 
 local/docker 默认使用本地示例凭据 `nacos/nacos`，与 examples Docker 的 `mysql-init` 用户初始化一致。`NACOS_USERNAME`、`NACOS_PASSWORD` 只覆盖客户端凭据，不会自动创建用户或修改已有密码。若使用已有数据卷，请先执行 Docker README 中的用户初始化步骤；修改后需重启应用。
 
@@ -40,19 +40,19 @@ local 配置中的 `echo/*` 和 `user` 已启用强制加密，原缺少加密�
 
 ## 跨域配置
 
-local 配置的 `spring.cloud.gateway.server.webflux.globalcors` 仅允许 HTTP `http://127.0.0.1:5099`、`http://localhost:5099` 与 HTTPS `https://localhost:5443`、`https://127.0.0.1:5443`。页面由网关同源提供，无需额外开放来源；使用独立前端或修改监听端口时，显式加入对应 Origin。生产部署应替换为真实可信前端来源。
+IDE 保留原回环地址。Docker 通过同源 HTTPS 访问页面和 API，用 `GATEWAY_PUBLIC_ORIGIN` 配置精确的公开 Origin。
 
 示例使用显式 Bearer Header，`allow-credentials` 为 `false`。允许方法和请求头暂保留通配规则以兼容演示；生产应按需收窄，并包含实际使用的 Authorization、Content-Type 和签名请求头。Security 在认证前处理跨域，允许来源可读取认证失败响应；保护配置端点对跨域拒绝和预检提前结束。若新增 Cookie/Session 认证，应另行评估 CSRF 防护。
 
 ## 浏览器加解密示例
 
-启动依赖后打开 **http://127.0.0.1:5099/crypto-demo/index.html**，也可通过 HTTPS `https://localhost:5443/crypto-demo/index.html` 访问（本地示例证书需要浏览器信任）。页面、Axios 和加密库全部由 Gateway 同源提供，不需要 npm 安装、前端构建或运行时 CDN。
+IDE 打开 `http://127.0.0.1:5099/crypto-demo/index.html`。Docker 打开 **https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/crypto-demo/index.html**。页面、Axios 和加密库全部由 Gateway 同源提供，不需要 npm 安装、前端构建或运行时 CDN。
 
 ### 运行条件
 
 - 启动 Nacos、Redis、`macula-example-alibaba-provider1`、`macula-example-alibaba-consumer` 和当前 Gateway，使用 local 配置。
 - GET echo 和普通 plain 已在网关认证白名单中；POST user 保留现有认证规则，需要准备有效 OAuth Bearer Token 及可用的 introspection 服务。页面不会替代登录流程。
-- 使用现代浏览器和 localhost/HTTPS，必须支持 `crypto.getRandomValues`。Token 只保留在页面内存，不写 localStorage/sessionStorage，不在请求预览中完整回显。
+- 使用现代浏览器和 HTTPS，必须支持 `crypto.getRandomValues`。Token 只保留在页面内存，不写 localStorage/sessionStorage，不在请求预览中完整回显。
 - 页面从 `GET /gateway/protect/key` 获取 SM2 公钥，随后携带封装后的 SM4 密钥请求 `GET /gateway/protect/urls`。Gateway 返回密文，页面解密后展示加密与签名规则。重启 Gateway 后可以点击“重新加载”更新公钥和清单。
 
 ### 保护配置
@@ -185,7 +185,7 @@ Demo 沿用 SM4/ECB。会话内复用密钥时，相同明文块会产生相同�
 普通接口可以单独用 curl 验证（直连 consumer 为 `http://localhost:5010/api/v1/consumer/plain`）：
 
 ```bash
-curl --get 'http://localhost:5099/consumer/api/v1/consumer/plain' --data-urlencode 'str=A&B+中文'
+curl --get 'https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/plain' --data-urlencode 'str=A&B+中文'
 ```
 
 统一 Result 的 `data` 应为 `Plain A&B+中文`。普通接口只依赖 Gateway 和 Consumer，不调用 provider；Query 使用标准 URL 编码，不受加密 Query 的 `&`、`+` 限制。它仅用于对照演示，不加入 crypto/sign 清单。页面先读取保护清单，若远程配置把 plain 覆盖到保护规则中，会提示配置错误。
