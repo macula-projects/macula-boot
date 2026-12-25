@@ -38,12 +38,10 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  */
 @ConfigurationProperties("macula.gateway.bff")
 public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration idleTimeout, Duration absoluteTimeout,
-        Map<String, Client> clients, String localHttpTokenHost) {
+        Map<String, Client> clients) {
 
-    private static final Pattern LOCAL_SERVICE = Pattern.compile("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
-    private static final String IPV6_LOOPBACK = "[::1]";
-    private static final String EXPANDED_IPV6_LOOPBACK = "[0:0:0:0:0:0:0:1]";
-    private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", IPV6_LOOPBACK, EXPANDED_IPV6_LOOPBACK);
+    private static final int HTTPS_PORT = 443;
+    private static final int HTTP_PORT = 80;
     private static final Pattern CLIENT_NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
 
     static final String LOGIN = "/bff/login";
@@ -60,12 +58,6 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
         this(enabled, origin, oauth, idleTimeout, absoluteTimeout, Map.of());
     }
 
-    /** 构造多入口登记，内部 HTTP Token 地址需要单独指定受信服务名。 */
-    public BffProperties(boolean enabled, URI origin, OAuth oauth, Duration idleTimeout, Duration absoluteTimeout,
-            Map<String, Client> clients) {
-        this(enabled, origin, oauth, idleTimeout, absoluteTimeout, clients, null);
-    }
-
     /** 校验已启用的登记，并为新配置固定唯一的浏览器 Origin。 */
     @ConstructorBinding
     public BffProperties {
@@ -74,14 +66,10 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
         clients = clients == null ? Map.of() : Map.copyOf(clients);
         if (enabled) {
             validateSessionLifetime(idleTimeout, absoluteTimeout);
-            if (localHttpTokenHost != null && !localHttpTokenHost.isBlank()
-                    && !LOCAL_SERVICE.matcher(localHttpTokenHost).matches()) {
-                throw new IllegalArgumentException("Gateway BFF local HTTP token host must be a single service name");
-            }
-            if (origin != null && "http".equals(origin.getScheme())) {
+            if (origin != null) {
                 origin = canonicalOrigin(origin);
             }
-            validateRegistrations(origin, oauth, clients, localHttpTokenHost);
+            validateRegistrations(origin, oauth, clients);
         }
     }
 
@@ -105,17 +93,15 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
         }
     }
 
-    /** 为 OAuth 和会话装配保留当前登记及内部 Token 受信服务。 */
+    /** 为 OAuth 和会话装配保留当前登记。 */
     BffProperties scoped(Client client) {
-        return new BffProperties(true, client.origin(), client.oauth(), idleTimeout, absoluteTimeout, Map.of(),
-                localHttpTokenHost);
+        return new BffProperties(true, client.origin(), client.oauth(), idleTimeout, absoluteTimeout);
     }
 
     /** 启动时拒绝混配及规范化后重复的入口。 */
-    private static void validateRegistrations(URI origin, OAuth oauth, Map<String, Client> clients,
-            String tokenHost) {
+    private static void validateRegistrations(URI origin, OAuth oauth, Map<String, Client> clients) {
         if (clients.isEmpty()) {
-            validateClient(origin, oauth, tokenHost);
+            validateClient(origin, oauth);
             return;
         }
         if (origin != null || oauth != null) {
@@ -123,7 +109,7 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
         }
         var authorities = new HashSet<String>();
         clients.forEach((name, client) -> {
-            validateClient(client.origin(), client.oauth(), tokenHost);
+            validateClient(client.origin(), client.oauth());
             if (!CLIENT_NAME.matcher(name).matches()
                     || authorityAliases(client.origin()).stream().anyMatch(alias -> !authorities.add(alias))) {
                 throw new IllegalArgumentException("Invalid Gateway BFF client name or duplicate origin");
@@ -131,54 +117,48 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
         });
     }
 
-    /** 回环 HTTP 入口可以使用明确指定的内部 Token 服务；HTTPS 入口不使用该例外。 */
-    private static void validateClient(URI origin, OAuth oauth, String tokenHost) {
+    /** 验证浏览器 Origin 及关联的 OAuth 登记。 */
+    private static void validateClient(URI origin, OAuth oauth) {
         if (!isOrigin(origin) || oauth == null) {
             throw new IllegalArgumentException("Invalid Gateway BFF origin or OAuth client");
         }
-        URI token = oauth.tokenUri();
-        if ("http".equals(token.getScheme()) && !isLoopback(token)
-                && (!"http".equals(origin.getScheme()) || !token.getHost().equalsIgnoreCase(tokenHost))) {
-            throw new IllegalArgumentException("Invalid Gateway BFF HTTP token endpoint");
-        }
     }
 
-    /** 公开入口只包含权威地址，HTTP 结构只接受明确回环主机。 */
+    /** 公开入口只包含主机与可选端口，回调路径由 Gateway 统一追加。 */
     private static boolean isOrigin(URI origin) {
-        return isHttp(origin) && ("https".equals(origin.getScheme()) || isLoopback(origin))
-                && origin.getRawQuery() == null && origin.getRawPath().isEmpty();
+        return isPublicEndpoint(origin) && origin.getRawQuery() == null && origin.getRawPath().isEmpty();
     }
 
-    /** 根据公开协议省略默认端口，保留非默认端口和回环形态。 */
+    /** 只约束公开端点的传输协议与 URI 结构，不对主机类型作额外限制。 */
+    private static boolean isPublicEndpoint(URI uri) {
+        return isHttp(uri) && validPort(uri);
+    }
+
+    /** 拒绝空端口和超出 TCP 范围的显式端口。 */
+    private static boolean validPort(URI uri) {
+        return !uri.getRawAuthority().endsWith(":") && uri.getPort() != 0 && uri.getPort() <= 65535;
+    }
+
+    /** 将多入口登记转换为浏览器使用的小写主机名并省略默认端口。 */
     static URI canonicalOrigin(URI origin) {
-        if (!isOrigin(origin) || origin.getRawAuthority().endsWith(":")
-                || origin.getPort() == 0 || origin.getPort() > 65535) {
+        if (!isOrigin(origin)) {
             throw new IllegalArgumentException("Invalid Gateway BFF client origin");
         }
         int port = origin.getPort();
-        return URI.create(origin.getScheme() + "://" + canonicalHost(origin.getHost())
+        return URI.create(origin.getScheme().toLowerCase(Locale.ROOT) + "://" + origin.getHost().toLowerCase(Locale.ROOT)
                 + (port == -1 || port == defaultPort(origin) ? "" : ":" + port));
-    }
-
-    /** 将支持的展开 IPv6 回环地址转换为浏览器使用的规范形式。 */
-    static String canonicalHost(String host) {
-        return EXPANDED_IPV6_LOOPBACK.equals(host) ? IPV6_LOOPBACK : host.toLowerCase(Locale.ROOT);
     }
 
     /** 显式默认端口和浏览器省略端口的 Host 使用同一登记。 */
     static Set<String> authorityAliases(URI origin) {
-        String authority = origin.getRawAuthority().toLowerCase(Locale.ROOT);
-        return origin.getPort() == -1 ? Set.of(authority, authority + ":" + defaultPort(origin)) : Set.of(authority);
+        URI canonical = canonicalOrigin(origin);
+        String authority = canonical.getRawAuthority().toLowerCase(Locale.ROOT);
+        return canonical.getPort() == -1 ? Set.of(authority, authority + ":" + defaultPort(canonical)) : Set.of(authority);
     }
 
-    /** 返回公开协议的默认端口。 */
+    /** 按配置协议解析浏览器默认端口。 */
     private static int defaultPort(URI origin) {
-        return "https".equals(origin.getScheme()) ? 443 : 80;
-    }
-
-    /** 只按 URI 主机文字判断回环，避免把 DNS 解析结果用作浏览器入口信任。 */
-    private static boolean isLoopback(URI uri) {
-        return uri.getHost() != null && LOOPBACK.contains(uri.getHost().toLowerCase(Locale.ROOT));
+        return "https".equals(origin.getScheme()) ? HTTPS_PORT : HTTP_PORT;
     }
 
     /**
@@ -205,24 +185,24 @@ public record BffProperties(boolean enabled, URI origin, OAuth oauth, Duration i
      * 固定 OAuth 服务端点及机密客户端注册信息。
      * @since 6.1.0
      */
-    public record OAuth(String clientId, String clientSecret, URI authorizationUri, URI tokenUri, Set<String> scopes) {
+    public record OAuth(String clientId, String clientSecret, URI authorizationUri, URI tokenUri, Set<String> scopes,
+            URI logoutUri) {
 
-        /** 校验客户端支持后端授权码交换。 */
+        /** 保留原客户端构造入口，默认仅执行 BFF 本地退出。 */
+        public OAuth(String clientId, String clientSecret, URI authorizationUri, URI tokenUri, Set<String> scopes) {
+            this(clientId, clientSecret, authorizationUri, tokenUri, scopes, null);
+        }
+
+        /** 授权和换票按显式 HTTP/HTTPS 地址通信，拒绝嵌入凭据与片段。 */
+        @ConstructorBinding
         public OAuth {
             scopes = scopes == null ? Set.of() : Set.copyOf(scopes);
             if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()
-                    || !isOAuthUri(authorizationUri, false) || !isOAuthUri(tokenUri, true) || scopes.contains("openid")) {
+                    || !isPublicEndpoint(authorizationUri) || !isHttp(tokenUri) || !validPort(tokenUri)
+                    || scopes.contains("openid")
+                    || logoutUri != null && (!isPublicEndpoint(logoutUri) || logoutUri.getRawQuery() != null)) {
                 throw new IllegalArgumentException("Invalid Gateway BFF OAuth client registration");
             }
-        }
-
-        /** HTTP 浏览器授权仅接收回环；内部 Token 服务还需由登记校验。 */
-        private static boolean isOAuthUri(URI uri, boolean tokenEndpoint) {
-            return isHttp(uri) && ("https".equals(uri.getScheme()) || isLoopback(uri)
-                    || tokenEndpoint && LOCAL_SERVICE.matcher(uri.getHost()).matches()
-                            && uri.getPort() != 0 && uri.getPort() <= 65535 && !uri.getRawAuthority().endsWith(":")
-                            && uri.getRawPath().startsWith("/") && uri.getRawPath().length() > 1
-                            && uri.getRawQuery() == null);
         }
 
         /** 避免配置诊断输出客户端秘密。 */

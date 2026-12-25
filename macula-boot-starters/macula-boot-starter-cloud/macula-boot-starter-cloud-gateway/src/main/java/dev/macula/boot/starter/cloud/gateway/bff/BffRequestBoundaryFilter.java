@@ -18,6 +18,7 @@
 package dev.macula.boot.starter.cloud.gateway.bff;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -49,14 +50,11 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
     private static final Pattern AMBIGUOUS_ESCAPE = Pattern.compile("%[0-9a-fA-F]{2}");
 
     private final Map<String, BffClientRegistration> registrations;
-    private final boolean normalizeAuthority;
     private final GatewayProperties gateway;
 
     /** 创建固定 Origin 的 BFF 入口过滤器。 */
     public BffRequestBoundaryFilter(BffProperties properties, GatewayProperties gateway) {
         this.registrations = BffClientRegistration.registrations(properties);
-        this.normalizeAuthority = !properties.clients().isEmpty()
-                || "http".equals(properties.origin().getScheme());
         this.gateway = gateway;
     }
 
@@ -70,7 +68,8 @@ public class BffRequestBoundaryFilter implements WebFilter, Ordered {
             return reject(exchange, HttpStatus.BAD_REQUEST);
         }
         String host = hosts.size() == 1 ? hosts.get(0) : null;
-        var registration = registrations.get(BffClientRegistration.authority(host, normalizeAuthority));
+        // 仅匹配已登记的完整 Host，不接受转发头替代或额外的端口别名。
+        var registration = host == null ? null : registrations.get(host.toLowerCase(Locale.ROOT));
         var path = request.getURI().getRawPath();
         var decodedPath = request.getURI().getPath();
         if (registration == null) {

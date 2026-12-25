@@ -25,7 +25,7 @@ local/docker 默认使用本地示例凭据 `nacos/nacos`，与 examples Docker 
 curl "http://127.0.0.1:5010/api/v1/consumer/echo/demo?str=hello"
 ```
 
-WebSocket 演示页位于 `http://127.0.0.1:5010/`。通过网关连接时，页面默认使用 `ws://localhost:5099/websocket/websocket`。
+通过 Gateway 的 `/consumer/index.html` 打开演示页，IDE 使用 `http://127.0.0.1:5099`，Docker 使用 `https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local`。WebSocket 跟随页面协议和主机，群组发送请求使用同源路径。
 
 `GapiService` 和 `IpaasService` 是带 AK/SK 拦截器的外部 Feign 示例，对应的账号、密钥和地址都应由实际环境覆盖；不验证该能力时无需调用相关端点。
 
@@ -37,4 +37,4 @@ WebSocket 演示页位于 `http://127.0.0.1:5010/`。通过网关连接时，页
 curl --get 'http://localhost:5010/api/v1/consumer/plain' --data-urlencode 'str=A&B+中文'
 ```
 
-通过网关使用 `http://localhost:5099/consumer/api/v1/consumer/plain`。普通参数使用标准 Query 编码，网关不生成或要求加密签名头。此公开示例只回显调用方输入，不返回业务或身份信息。
+通过网关使用 `https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/plain`。普通参数使用标准 Query 编码，网关不生成或要求加密签名头。此公开示例只回显调用方输入，不返回业务或身份信息。

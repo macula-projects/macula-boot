@@ -16,7 +16,7 @@ cp deploy/.env.example deploy/.env
 
 默认模式启动 MySQL、Redis、Nacos 和幂等初始化任务。Service1 启动时由 Flyway 自动创建示例表，不再需要手工导入 SQL。Java 服务可在 IDE 中按 Service1/Basic/OpenAPI/Thirdparty、Admin BFF、Gateway 的顺序启动。
 本地基础设施默认使用 `2xxxx` 宿主机端口，Gateway 使用 `6000`，Admin 使用 `5800`，不会占用 Macula Cloud 的标准端口；其他应用模块只在 Compose 网络内可达，不映射宿主机端口。
-Admin 在 IDE 模式下使用 Vite 将同源 `/api` 代理到本机 Gateway `6000`，外部 IAM 与 OAuth 示例配置读取 `deploy/.env`；用户和菜单也经 `/api/admin/**` 进入 Admin BFF。Docker 模式才由 Nginx 在启动时生成浏览器 `config.js`。
+Admin 通过同源 `/bff/login` 登录，Gateway 处理 OAuth 回调、换票和刷新。业务请求走 `/api`。
 
 完整容器模式使用：
 
@@ -24,4 +24,8 @@ Admin 在 IDE 模式下使用 Vite 将同源 `/api` 代理到本机 Gateway `600
 ./deploy/scripts/compose.sh up-apps
 ```
 
-登录依赖已运行的 Macula Cloud Gateway、IAM 与 System。请先在 Cloud 中注册 `${rootArtifactId}-admin-bff` 应用和本地 demo OAuth client，再在 `deploy/.env` 配置浏览器使用的 IAM 地址、后端容器使用的 Cloud 地址、OAuth client 与示例账号。SPA 中的 client secret 不是安全秘密，不得填写生产凭据。详细端口、启动和重置说明见 [deploy/README.md](deploy/README.md)。
+在 IAM 登记机密客户端，精确回调为 Admin HTTPS Origin 加 `/bff/oauth2/callback`。给 Gateway 配置 `ADMIN_BFF_ORIGIN`、`IAM_ISSUER_URI`、`ADMIN_BFF_CLIENT_ID`、`ADMIN_BFF_CLIENT_SECRET`，并设置 `ADMIN_BFF_ENABLED=true`。IDE 可保留回环代理目标，调试会话时通过受信任的 HTTPS 入口访问 Admin。
+
+### BFF 联动退出
+
+Gateway 可选配置 `oauth.logout-uri` 为现有 IAM `/logout`，沿用 IAM Issuer，不增加前端 `.env` URL。普通退出先以 CSRF POST 清理 BFF，成功后跳转 IAM 原确认页；仅在 IAM 确认一次，再通过原 CSRF POST 清理 IAM 会话和 Remember-me，返回已登记 Origin 的 `/login`。在 IAM 取消时 Admin 已退出，IAM 保持登录。清缓存仍仅本地退出。未配置该地址时维持 BFF 本地退出。使用原有 HttpOnly Cookie，不引入票据、Redis 意图或新 Cookie 协议。

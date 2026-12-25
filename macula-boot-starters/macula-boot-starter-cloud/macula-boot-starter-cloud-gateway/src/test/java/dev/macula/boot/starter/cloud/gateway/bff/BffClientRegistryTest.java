@@ -47,11 +47,11 @@ class BffClientRegistryTest {
     /** 登录和会话 Cookie 名不会跨登记或跨用途碰撞。 */
     @Test
     void derivesDistinctCookiesAndKeepsLegacyNames() {
-        var settings = multiple(Map.of("admin", client("https://localhost:5173"),
-                "admin-login", client("https://localhost:5174")));
+        var settings = multiple(Map.of("admin", client("https://spa.example.test:5173"),
+                "admin-login", client("https://spa.example.test:5174")));
         var entries = BffClientRegistration.registrations(settings);
-        var admin = entries.get("localhost:5173");
-        var portal = entries.get("localhost:5174");
+        var admin = entries.get("spa.example.test:5173");
+        var portal = entries.get("spa.example.test:5174");
         assertThat(Set.of(admin.loginCookie(), admin.sessionCookie(), portal.loginCookie(), portal.sessionCookie()))
                 .hasSize(4).contains("__Host-macula-bff-admin-login", "__Host-macula-bff-admin-session");
         var old = new BffProperties(true, URI.create("https://SPA.example.test:443"), OAUTH, null, null);
@@ -65,7 +65,7 @@ class BffClientRegistryTest {
     @Test
     void usesCanonicalPublicOriginForBothHostSelectionAndOriginCheck() {
         var settings = multiple(Map.of("admin", client("https://ADMIN.example.test:443"),
-                "portal", client("https://localhost:5174")));
+                "portal", client("https://spa.example.test:5174")));
         var legitimate = request("ADMIN.example.test:443", "https://admin.example.test");
         var observed = new BffRequestBoundaryFilter(settings, new GatewayProperties());
         observed.filter(legitimate, exchange -> {
@@ -79,10 +79,10 @@ class BffClientRegistryTest {
         assertThat(legitimate.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
         var spoofed = MockServerWebExchange.from(MockServerHttpRequest.get(BffProperties.LOGIN)
                 .header(HttpHeaders.HOST, "unregistered.example.test")
-                .header("X-Forwarded-Host", "localhost:5174"));
+                .header("X-Forwarded-Host", "spa.example.test:5174"));
         observed.filter(spoofed, exchange -> Mono.error(new AssertionError("Unexpected BFF entry"))).block();
         assertThat(spoofed.getResponse().getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        var crossOrigin = request("localhost:5174", "https://localhost:5173");
+        var crossOrigin = request("spa.example.test:5174", "https://spa.example.test:5173");
         observed.filter(crossOrigin, exchange -> Mono.error(new AssertionError("Unexpected cross-origin entry"))).block();
         assertThat(crossOrigin.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
@@ -93,71 +93,58 @@ class BffClientRegistryTest {
         assertThatIllegalArgumentException().isThrownBy(() -> multiple(Map.of()));
         assertThatIllegalArgumentException().isThrownBy(() -> multiple(Map.of("left", client("https://EXAMPLE.test"),
                 "right", client("https://example.test:443"))));
-        assertThatIllegalArgumentException().isThrownBy(() -> multiple(Map.of("bad_name", client("https://localhost"))));
+        assertThatIllegalArgumentException().isThrownBy(() -> multiple(Map.of("bad_name", client("https://spa.example.test"))));
         assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties(true, URI.create("https://example.test"),
-                OAUTH, null, null, Map.of("next", client("https://localhost"))));
-        for (String invalid : Set.of("https://localhost:0", "https://localhost:65536",
-                "https://localhost:", "https://localhost/?scope=profile", "https://user@localhost", "https://localhost/path")) {
+                OAUTH, null, null, Map.of("next", client("https://spa.example.test"))));
+        for (String invalid : Set.of("https://spa.example.test:0", "https://spa.example.test:65536",
+                "https://spa.example.test:", "https://spa.example.test/?scope=profile", "https://user@localhost", "https://spa.example.test/path")) {
             assertThatIllegalArgumentException().isThrownBy(() -> client(invalid));
         }
     }
 
-    /** 默认接受回环 Origin，并按公开默认端口识别。 */
+    /** HTTP/HTTPS 地址按配置使用，默认端口与回调保持一致。 */
     @Test
-    void allowsLoopbackHttpOriginsAndKeepsCookieTypesSeparate() {
-        for (String host : Set.of("localhost", "127.0.0.1", "[::1]")) {
-            var selected = client("http://" + host + ":80");
-            assertThat(selected.origin().toString()).isEqualTo("http://" + host);
-            var configured = new BffProperties(true, null, null, null, null, Map.of("local", selected,
-                    "secure", client("https://" + host + ":8443")), null);
-            var entries = BffClientRegistration.registrations(configured);
-            assertThat(entries.get(host + ":80")).isSameAs(entries.get(host));
-            assertThat(entries.get(host).sessionCookie()).isEqualTo("macula-bff-dev-local-session");
-            assertThat(entries.get(host).secureCookie()).isFalse();
-            assertThat(entries.get(host + ":8443").secureCookie()).isTrue();
-            assertThat(entries).doesNotContainKey(host + ":5801");
+    void acceptsConfiguredHttpWithoutHostExceptions() {
+        for (String value : Set.of("http://localhost", "http://127.0.0.1:5900", "http://[::1]",
+                "http://admin.example.test")) {
+            URI uri = URI.create(value);
+            assertThat(client(value).origin()).isEqualTo(uri);
+            assertThat(new BffProperties(true, uri, OAUTH, null, null).origin()).isEqualTo(uri);
+            assertThat(new BffProperties.OAuth("fixture", "fixture-only", uri.resolve("/oauth2/authorize"),
+                    uri.resolve("/oauth2/token"), Set.of()).authorizationUri()).isEqualTo(uri.resolve("/oauth2/authorize"));
         }
-        assertThatIllegalArgumentException().isThrownBy(() -> client("http://example.test"));
-        assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties(true, null, null, null, null,
-                Map.of("local", client("http://localhost"), "collision", client("https://localhost:80")), null));
+        var settings = multiple(Map.of("admin", client("http://ADMIN.example.test:80")));
+        var registrations = BffClientRegistration.registrations(settings);
+        var registration = registrations.get("admin.example.test");
+        assertThat(registration.properties().origin()).isEqualTo(URI.create("http://admin.example.test"));
+        assertThat(registration.secure()).isFalse();
+        assertThat(registration.sessionCookie()).isEqualTo("macula-bff-admin-session");
+        assertThat(registrations.get("admin.example.test:80")).isSameAs(registration);
     }
 
-    /** 浏览器可使用规范 IPv6 Host 匹配登记，并以同一个规范地址生成回调。 */
+    /** HTTPS 入口按 URI 结构校验，证书信任由连接双方负责。 */
     @Test
-    void matchesBrowserOriginForExpandedIpv6Loopback() {
-        var settings = multiple(Map.of("admin", client("http://[0:0:0:0:0:0:0:1]:5900")));
-        var legitimate = request("[::1]:5900", "http://[::1]:5900");
-        var boundary = new BffRequestBoundaryFilter(settings, new GatewayProperties());
-        boundary.filter(legitimate, exchange -> {
-            var selected = BffClientRegistry.registration(exchange);
-            assertThat(selected.properties().origin().resolve(BffProperties.CALLBACK))
-                    .isEqualTo(URI.create("http://[::1]:5900/bff/oauth2/callback"));
-            exchange.getResponse().setStatusCode(HttpStatus.OK);
-            return exchange.getResponse().setComplete();
-        }).block();
-        assertThat(legitimate.getResponse().getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThatIllegalArgumentException().isThrownBy(() -> multiple(Map.of(
-                "expanded", client("http://[0:0:0:0:0:0:0:1]:5900"),
-                "compressed", client("http://[::1]:5900"))));
+    void acceptsHttpsWithoutDnsRestrictions() {
+        for (String value : Set.of("https://localhost", "https://127.0.0.1", "https://[::1]", "https://admin")) {
+            assertThat(client(value).origin()).isEqualTo(URI.create(value));
+        }
     }
 
-    /** 回环 HTTP 入口只向明确指定的内部 IAM 服务发送 OAuth 凭据。 */
+    /** 服务端固定 Token 地址接受普通 HTTP/HTTPS，浏览器入口的传输约束独立验证。 */
     @Test
-    void requiresTheExactConfiguredHttpTokenService() {
-        var localOAuth = new BffProperties.OAuth("fixture", "fixture-only",
-                URI.create("http://127.0.0.1:9010/oauth2/authorize"),
-                URI.create("http://macula-cloud-iam:9010/oauth2/token"), Set.of("profile"));
-        var local = new BffProperties.Client(URI.create("http://127.0.0.1:5900"), localOAuth);
-        var clients = Map.of("dev", local);
-        assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties(true, null, null, null, null, clients,
-                "other-service"));
-        assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties(true, null, null, null, null, clients,
-                "iam.example.test"));
-        assertThat(new BffProperties(true, null, null, null, null, clients, "macula-cloud-iam").publicOrigins())
-                .containsExactly("http://127.0.0.1:5900");
-        var secure = new BffProperties.Client(URI.create("https://localhost:5900"), localOAuth);
-        assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties(true, null, null, null, null,
-                Map.of("secure", secure), "macula-cloud-iam"));
+    void validatesExplicitTokenEndpoint() {
+        for (String value : Set.of("http://macula-cloud-iam:9010/oauth2/token", "http://127.0.0.1/token",
+                "http://[::1]/token", "http://iam.example.test/token?version=1", "https://iam.example.test/token")) {
+            var oauth = new BffProperties.OAuth("fixture", "fixture-only", OAUTH.authorizationUri(),
+                    URI.create(value), Set.of("profile"));
+            assertThat(new BffProperties(true, URI.create("https://admin.example.test"), oauth, null, null).oauth())
+                    .isEqualTo(oauth);
+        }
+        for (String value : Set.of("ftp://iam/token", "/oauth2/token", "https://iam:0/token",
+                "https://iam:65536/token", "http://user@iam/token", "http://iam/token#fragment")) {
+            assertThatIllegalArgumentException().isThrownBy(() -> new BffProperties.OAuth("fixture", "fixture-only",
+                    OAUTH.authorizationUri(), URI.create(value), Set.of()));
+        }
     }
 
     /** 创建共用会话策略的已启用多登记。 */

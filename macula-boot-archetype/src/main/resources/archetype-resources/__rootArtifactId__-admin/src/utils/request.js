@@ -16,39 +16,53 @@
  */
 
 import axios from 'axios';
-import {ElMessageBox, ElNotification} from 'element-plus';
+import {ElNotification} from 'element-plus';
 import sysConfig from "@/config";
 import tool from '@/utils/tool';
-import router from '@/router';
+import {readSession, verifySession} from './adminAuthSession';
 
 axios.defaults.baseURL = ''
 
 axios.defaults.timeout = sysConfig.TIMEOUT
-let loadQuitMsgBox = false
-let menuRouteSuffixReg = /\/menus\/(my|routes)$/
+export function isTrustedApiUrl(value) {
+    try {
+        const base = new URL(sysConfig.API_URL, location.origin)
+        const target = new URL(value, location.origin)
+        const path = base.pathname.replace(/\/$/, '')
+        return base.origin === location.origin && target.origin === base.origin && (target.pathname === path || target.pathname.startsWith(path + '/'))
+    } catch { return false }
+}
 
 // HTTP request 拦截器
 axios.interceptors.request.use(
-    (config) => {
-        let token = tool.cookie.get("TOKEN");
-        if (token) {
-            config.headers[sysConfig.TOKEN_NAME] = sysConfig.TOKEN_PREFIX + token
+	(config) => {
+        Object.assign(config.headers, sysConfig.HEADERS)
+        const trusted = isTrustedApiUrl(config.url)
+        const session = trusted ? readSession() : null
+        config.headers.delete('Authorization')
+        config.headers.delete('X-BFF-CSRF')
+        delete config.authContext
+        if (session) {
+            config.authContext = {sessionId: session.sessionId, generation: session.generation}
+            if (!['get', 'head', 'options'].includes(config.method)) {
+                config.headers.set('X-BFF-CSRF', session.csrf)
+            }
         }
-        if (!sysConfig.REQUEST_CACHE && config.method == 'get') {
+        if (!trusted) config.headers.delete(sysConfig.TENANT_ID)
+		if (!sysConfig.REQUEST_CACHE && config.method == 'get') {
             config.params = config.params || {};
             config.params['_'] = new Date().getTime();
         }
-        if (config.url && (!config.url.endsWith(import.meta.env.VITE_APP_MENU_PATH)) && tool.data.get(sysConfig.TENANT_ID)) {
+		if (trusted && !config.skipTenant && config.url && (!config.url.endsWith(import.meta.env.VITE_APP_MENU_PATH)) && tool.data.get(sysConfig.TENANT_ID)) {
             // tool.cookie含有tenantId, 则遍历config的参数，如果包含tenantId则不添加，不包含则从tool.cookie中获取并添加到header属下
             config.headers[sysConfig.TENANT_ID] = tool.data.get(sysConfig.TENANT_ID)
         }
 
-        Object.assign(config.headers, sysConfig.HEADERS)
-        return config;
-    },
-    (error) => {
-        return Promise.reject(error);
-    }
+		return config;
+	},
+	(error) => {
+		return Promise.reject(error);
+	}
 );
 
 // HTTP response 拦截器
@@ -72,20 +86,7 @@ axios.interceptors.response.use(
                     message: error.response.data.message || "Status:500，服务器发生错误！"
                 });
             } else if (error.response.status == 401) {
-                if (!loadQuitMsgBox) {
-                    loadQuitMsgBox = true
-                    ElMessageBox.confirm('当前用户已被登出或无权限访问当前资源，请尝试重新登录后再操作。', '无权限访问', {
-                        type: 'error',
-                        closeOnClickModal: false,
-                        center: true,
-                        confirmButtonText: '重新登录'
-                    }).then(() => {
-                        loadQuitMsgBox = false
-                        router.replace({path: '/login'});
-                    }).catch(() => {
-                        loadQuitMsgBox = false
-                    })
-                }
+                return verifySession(error.config?.authContext).then(() => Promise.reject(error.response))
             } else if (error.config?.showErrorNotification !== false) {
                 ElNotification.error({
                     title: '请求错误',
