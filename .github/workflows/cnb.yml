@@ -1,0 +1,34 @@
+name: Mirror to CNB
+
+on:
+  push:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cnb-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      # 公开仓库匿名克隆，凭据仅在 CNB 推送步骤注入。
+      - name: Clone public GitHub branches and tags
+        run: |
+          git clone --bare https://github.com/macula-projects/macula-boot.git repo
+      - name: Mirror all branches and tags to CNB
+        env:
+          GIT_PASSWORD: ${{ secrets.CNB_TOKEN }}
+        run: |
+          : "${GIT_PASSWORD:?Missing CNB_TOKEN}"
+          # 只镜像分支和标签，避免清理 CNB 保留的 refs/pull 和 refs/notes。
+          git -C repo -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=cnb\npassword=%s\n" "$GIT_PASSWORD"; fi; }; f' \
+            push --prune https://cnb.cool/macula-projects/macula-boot \
+              '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
