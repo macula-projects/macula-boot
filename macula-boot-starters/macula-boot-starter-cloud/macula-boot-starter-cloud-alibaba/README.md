@@ -89,6 +89,24 @@ spring:
 
 `optional:` 仅表示导入可选，不保证注册中心等其他依赖不可用时应用仍可启动；生产环境是否允许缺失配置需明确选择。
 
+### OpenFeign 下游调用
+
+使用本 Starter 时，在调用方显式配置 `spring.cloud.sentinel.enabled=true`，即可默认启用 Alibaba 的 OpenFeign 适配器。未配置或关闭总开关时，Starter 保持应用原有的 Feign 行为。
+
+如需只关闭 Feign 适配，设置 `feign.sentinel.enabled=false`。应用显式设置的 `feign.sentinel.enabled` 和自定义 `Feign.Builder` 优先。开关在启动时生效。
+
+内部 Feign 继续使用官方适配器。固定站点使用 [第三方 Feign 配置](../../macula-boot-starter-feign/README.md#固定站点的第三方-feign-接口)，按 `http.<供应商>.<操作>` 统计。第三方请求独立于内部 JWT 和灰度头。动态目标的 RestClient、JDK 和 Apache 5 适配见 [HTTP 调用保护](../macula-boot-starter-cloud-alibaba-sentinel/README.md#http)。
+
+调用方首次发起请求后，Sentinel 才会记录对应的出站资源。资源命名和示例见 [Sentinel 客户端支持](Sentinel.md#客户端支持)。
+
+### 独立管理端口发现
+
+Alibaba 2025.1.0.0 的 `NacosRegistration` 为同一个业务实例提供原生 `management.port`、`management.address` 和 `management.endpoints.web.base-path`。业务端口继续用于服务发现和负载均衡。部署中使用固定管理端口并显式配置 web base path。带非默认管理前缀的应用需要核对 metadata 与真实路径。当前原生读取 `management.server.servlet.context-path` 填充 `management.context-path`，Spring Boot 4 管理监听器使用 `management.server.base-path`。建议保留空管理前缀。有非默认前缀时可通过部署配置显式申报相同的 `management.context-path` metadata，并验证实际映射。
+
+Macula Cloud System 通过内网 HTTP 读取 OpenAPI，使用注册 IP 和原生 `management.port`，无需额外声明协议。管理凭据由 Secret 分发。消费者应校验目标网段和管理路径，拒绝无效、缺失、随机或等于业务端口的管理端口。
+
+`NacosManagementRegistrationIT` 使用隔离 Nacos 和测试专用分组。仅在本机启动专用测试 Nacos 后设置 `MACULA_TEST_NACOS_ADDRESS=127.0.0.1:<端口>` 运行。测试比较实际监听端口和远端实例 metadata，并清理创建的实例。
+
 ## 核心功能
 
 请参考[官方文档](https://sca.aliyun.com/zh-cn/)
@@ -173,3 +191,16 @@ spring:
 ## 版权说明
 
 - spring-cloud-alibaba：https://github.com/alibaba/spring-cloud-alibaba/blob/2021.x/LICENSE
+
+
+## Sentinel 运行诊断
+
+仅 Alibaba 模式支持。使用独立内网管理端口和监控身份 GET `/actuator/sentinelruntime`，需包含 Actuator 和 Sentinel 运行状态组件，并在管理端点暴露清单加入 `sentinelruntime`。不开放原生 `sentinel` 的配置详情。关闭 Sentinel 时不提供快照。
+
+显式启用 `spring.cloud.sentinel.enabled=true` 时，Starter 可为治理端核实首次请求前的资源名。MVC 使用业务容器实际注册的 Sentinel 拦截器、唯一方法和路径模板。当前 MVC v6 适配器使用上下文和路径模板，`http-method-specify` 不会给资源名添加方法前缀。转发入口由治理端根据各实例已有的入口记录核实，不能直接把 Controller 路径当作网关路径。
+
+Feign 仅核实已有客户端上下文中的保护器和契约。关闭适配、覆盖目标地址、无法确认的自定义 Builder、MVC 自定义 URL 清洗及拦截范围均需等待实际运行证据。仅有接口文档或方法注解不能证明已接入保护。
+
+## Sentinel MVC 入口拒绝
+
+已由 Alibaba 的 WebMVC v6 拦截器保护的接口，默认返回 [统一的 HTTP 状态和 JSON Result](../macula-boot-starter-cloud-alibaba-sentinel/README.md#http-入口拒绝)。升级前先确认调用方能处理非 2xx 响应。应用已有的 `BlockExceptionHandler` Bean 或 `spring.cloud.sentinel.block-page` 跳转页优先。沿用 Alibaba 的启用条件，关闭 `spring.cloud.sentinel.enabled` 或 `spring.cloud.sentinel.filter.enabled` 时不接管入口。控制器主动返回的业务状态和认证协议保持原样。

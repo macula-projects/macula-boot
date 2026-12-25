@@ -10,6 +10,8 @@
     const crypto = typeof module === 'object' ? require('./crypto-client.js') : root.MaculaCrypto;
     const KEY_PATH = '/gateway/protect/key';
     const URLS_PATH = '/gateway/protect/urls';
+    const SESSION_KEY_TTL_MS = 5 * 60 * 1000;
+    const CRYPTO_ERROR_CODE = 'B0401';
 
     /**
      * 创建统一 Axios 请求实例：业务使用 get/post，拦截器完成参数加密和 data 解密。
@@ -42,6 +44,8 @@
         const contexts = new WeakMap();
         let metadata;
         let pending;
+        const sessionStorageKey = 'macula.crypto-demo.session-key:' + base.origin;
+        let sessionKey = restoreSessionKey();
 
         /** 安全通知可选诊断订阅者，不让面板错误影响请求。 */
         function trace(event) {
@@ -55,6 +59,113 @@
             }
         }
 
+        /** 从同源标签页恢复未过期的密钥。存储不可用时仍可在当前页面运行。 */
+        function restoreSessionKey() {
+            try {
+                const stored = root.location && root.sessionStorage?.getItem(sessionStorageKey);
+                if (!stored) return;
+                const candidate = JSON.parse(stored);
+                const now = Date.now();
+                if (
+                    candidate &&
+                    typeof candidate.publicKey === 'string' && /^04[0-9a-f]{128}$/i.test(candidate.publicKey) &&
+                    typeof candidate.key === 'string' && /^[0-9a-f]{32}$/i.test(candidate.key) &&
+                    typeof candidate.wrappedKey === 'string' && /^04[0-9a-f]{256}$/i.test(candidate.wrappedKey) &&
+                    Number.isSafeInteger(candidate.expiresAt) &&
+                    candidate.expiresAt > now && candidate.expiresAt <= now + SESSION_KEY_TTL_MS
+                ) return candidate;
+            } catch (_) {
+                // 存储可能被禁用，或者旧记录不是有效 JSON。
+            }
+            try {
+                if (root.location) root.sessionStorage?.removeItem(sessionStorageKey);
+            } catch (_) {
+                // 无法清理时按无有效缓存处理。
+            }
+        }
+
+        /** 同一公钥在固定期限内复用密钥和封装值，刷新清单不延长期限。 */
+        function getSessionKey(publicKey) {
+            const now = Date.now();
+            if (!sessionKey || sessionKey.publicKey !== publicKey || now >= sessionKey.expiresAt) {
+                const key = crypto.newKey();
+                sessionKey = {
+                    key,
+                    publicKey,
+                    wrappedKey: crypto.wrapKey(key, publicKey),
+                    expiresAt: now + SESSION_KEY_TTL_MS
+                };
+                try {
+                    if (root.location) root.sessionStorage?.setItem(sessionStorageKey, JSON.stringify(sessionKey));
+                } catch (_) {
+                    // 存储受限时仍保留当前页面中的密钥。
+                }
+            }
+            return sessionKey;
+        }
+
+        /** 只清除这次失败使用的密钥材料，避免清除并发请求已经换好的密钥。 */
+        function discardSessionKey(failedKey) {
+            if (sessionKey !== failedKey) return;
+            sessionKey = undefined;
+            try {
+                if (root.location) root.sessionStorage?.removeItem(sessionStorageKey);
+            } catch (_) {
+                // 存储不可用时仅清除页面内存。
+            }
+        }
+
+        /** 异步取 Token 或签名期间若刷新元数据，终止尚未发送的请求。 */
+        function requireCurrentMetadata(settings) {
+            if (settings !== metadata)
+                throw new Error('网关保护配置已刷新，请重新发起请求。');
+        }
+
+        /** 清单是只读请求，遇到加密异常时允许重取公钥并重试一次。 */
+        async function fetchCryptoMetadata(forcePublicKey, retry = true) {
+            let publicKey = sessionKey?.publicKey;
+            if (forcePublicKey || !sessionKey || Date.now() >= sessionKey.expiresAt) {
+                const keyResponse = await metadataRequest.get(new URL(KEY_PATH, base).href);
+                publicKey = crypto.resultData(keyResponse.data);
+            }
+            const material = getSessionKey(publicKey);
+            const { key, wrappedKey } = material;
+            const urls = await metadataRequest.get(new URL(URLS_PATH, base).href, {
+                headers: { 'sm4-key': wrappedKey, 'sym-alg': 'SM4' }
+            });
+            if (urls.data?.code === CRYPTO_ERROR_CODE) {
+                discardSessionKey(material);
+                if (retry) return fetchCryptoMetadata(true, false);
+            }
+            const encryptedUrls = crypto.resultData(urls.data);
+            let protectUrls;
+            try {
+                if (typeof encryptedUrls !== 'string' || !encryptedUrls)
+                    throw new Error('网关未返回加密保护清单。');
+                protectUrls = JSON.parse(crypto.decrypt(encryptedUrls, key));
+            } catch (error) {
+                discardSessionKey(material);
+                if (retry) return fetchCryptoMetadata(true, false);
+                throw error;
+            }
+            if (
+                !protectUrls ||
+                !Array.isArray(protectUrls.crypto) ||
+                !Array.isArray(protectUrls.sign) ||
+                [...protectUrls.crypto, ...protectUrls.sign].some(
+                    (pattern) =>
+                        typeof pattern !== 'string' ||
+                        !pattern.startsWith('/') ||
+                        /[\r\n]/.test(pattern) ||
+                        /\{[^}]*:/.test(pattern) ||
+                        pattern.replace(/\{[^{}]+\}/g, '').match(/[{}]/)
+                )
+            ) {
+                throw new Error('保护清单格式无效，或包含前端尚不支持的正则路径变量。');
+            }
+            return { publicKey, protectUrls };
+        }
+
         /**
          * 缓存公钥及保护清单，合并并发加载；网关重启后可 force 刷新。
          * 加载失败会阻止加密请求，不自动退回明文，也不自动重放业务请求。
@@ -63,38 +174,22 @@
             if (!force && metadata) return metadata;
             if (pending) return pending;
             if (force) metadata = null;
-            pending = (async () => {
-                const [key, urls] = await Promise.all([
-                    metadataRequest.get(new URL(KEY_PATH, base).href),
-                    metadataRequest.get(new URL(URLS_PATH, base).href)
-                ]);
-                const publicKey = crypto.resultData(key.data);
-                const protectUrls = crypto.resultData(urls.data);
-                // 校验密钥可用性，不保存生成的测试密钥。
-                crypto.wrapKey(crypto.newKey(), publicKey);
-                if (
-                    !protectUrls ||
-                    !Array.isArray(protectUrls.crypto) ||
-                    !Array.isArray(protectUrls.sign) ||
-                    [...protectUrls.crypto, ...protectUrls.sign].some(
-                        (pattern) =>
-                            typeof pattern !== 'string' ||
-                            !pattern.startsWith('/') ||
-                            /[\r\n]/.test(pattern) ||
-                            /\{[^}]*:/.test(pattern) ||
-                            pattern.replace(/\{[^{}]+\}/g, '').match(/[{}]/)
-                    )
-                ) {
-                    throw new Error('保护清单格式无效，或包含前端尚不支持的正则路径变量。');
-                }
-                metadata = { publicKey, protectUrls };
-                return metadata;
-            })();
+            pending = fetchCryptoMetadata(force).then((settings) => {
+                metadata = settings;
+                return settings;
+            });
             try {
                 return await pending;
             } finally {
                 pending = null;
             }
+        }
+
+        /** 业务请求失败后更新元数据，保留原始错误并禁止重发业务。 */
+        function refreshAfterCryptoFailure(context) {
+            if (context.settings !== metadata) return;
+            discardSessionKey(context.material);
+            loadCryptoMetadata(true).catch(() => {});
         }
 
         /** 请求拦截器运行在 Axios 默认 JSON 序列化之前，直接接收普通 params/data。 */
@@ -168,9 +263,12 @@
                     headers.setContentType('application/json');
                 }
             } else throw new Error('当前加密协议不支持 ' + method + ' 方法。');
-            const context = { key: crypto.newKey(), raw: null, encrypted };
+            requireCurrentMetadata(settings);
+            const material = getSessionKey(settings.publicKey);
+            const { key, wrappedKey } = material;
+            const context = { key, raw: null, encrypted, material, settings };
             headers.delete('Content-Length');
-            headers.set('sm4-key', crypto.wrapKey(context.key, settings.publicKey));
+            headers.set('sm4-key', wrappedKey);
             if (encrypted) headers.set('sym-alg', 'SM4');
             if (encrypted && plain !== null) {
                 const cipher = crypto.encrypt(plain, context.key);
@@ -195,6 +293,7 @@
                 );
                 if (config.signal && config.signal.aborted)
                     throw new axios.CanceledError('请求已取消');
+                requireCurrentMetadata(settings);
                 for (const name of ['signature', 'timestamp', 'nonce', 'algorithm'])
                     headers.set(name, signing[name]);
                 if (body !== null) {
@@ -222,10 +321,11 @@
             ];
             contexts.set(config, context);
             const visibleHeaders = headers.toJSON();
-            // AxiosHeaders 保留调用方大小写，逐项脱敏避免小写 authorization 绕过展示规则。
-            for (const name of Object.keys(visibleHeaders))
-                if (name.toLowerCase() === 'authorization')
-                    visibleHeaders[name] = 'Bearer [已隐藏]';
+            // AxiosHeaders 保留调用方大小写。诊断不能暴露 Token 或可复用的封装值。
+            for (const name of Object.keys(visibleHeaders)) {
+                if (name.toLowerCase() === 'authorization') visibleHeaders[name] = 'Bearer [已隐藏]';
+                if (name.toLowerCase() === 'sm4-key') visibleHeaders[name] = '[已隐藏]';
+            }
             trace({
                 stage: 'request',
                 plain,
@@ -267,13 +367,20 @@
                                 result.code === crypto.SUCCESS_CODE &&
                                 result.data != null
                             ) {
-                                result.data = crypto.decodeData(
-                                    crypto.decrypt(result.data, context.key)
-                                );
+                                try {
+                                    result.data = crypto.decodeData(
+                                        crypto.decrypt(result.data, context.key)
+                                    );
+                                } catch (error) {
+                                    refreshAfterCryptoFailure(context);
+                                    throw error;
+                                }
                                 trace({ stage: 'decoded', data: result.data });
                             }
                         }
                     }
+                    if (context && result?.code === CRYPTO_ERROR_CODE)
+                        refreshAfterCryptoFailure(context);
                     if (result && typeof result === 'object' && 'success' in result)
                         crypto.resultData(result);
                     return result;

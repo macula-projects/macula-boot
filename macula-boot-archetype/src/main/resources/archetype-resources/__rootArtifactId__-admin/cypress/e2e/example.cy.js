@@ -17,97 +17,32 @@
 
 // https://docs.cypress.io/api/introduction/api.html
 
-describe("Admin login", () => {
-    it("redirects the app root to the login page", () => {
-        cy.visit("/");
-        cy.location("hash").should("eq", "#/login");
-        cy.contains("账号登录").should("be.visible");
-        cy.contains("button", "登录").should("be.visible");
-    });
+describe("Gateway BFF", () => {
+    it("opens same-origin login for an anonymous session", () => {
+        cy.intercept("GET", "/bff/session", {statusCode: 401})
+        cy.visit("/")
+        cy.contains("a", "登录").should("have.attr", "href", "/bff/login")
+    })
 
-    it("shows the IAM response message when password authentication fails", () => {
-        cy.intercept("POST", "**/oauth2/token", {
-            statusCode: 400,
-            body: {
-                error_description: "Bad credentials",
-                error: "bad_credentials",
-            },
-        }).as("tokenRequest");
-
-        cy.visit("/#/login");
-        cy.contains("button", "登录").click();
-
-        cy.wait("@tokenRequest");
-        cy.contains(".el-message", "Bad credentials").should("be.visible");
-        cy.contains("button", "登录").should("not.be.disabled");
-    });
-
-    it("clears partial authentication when user loading fails", () => {
-        cy.intercept("POST", "**/oauth2/token", {
-            statusCode: 200,
-            body: {access_token: "temporary-token"},
-        }).as("tokenRequest");
-        cy.intercept("GET", "**/api/admin/api/v1/users/me*", {
-            statusCode: 503,
-            body: {message: "System unavailable"},
-        }).as("userRequest");
-
-        cy.visit("/#/login");
-        cy.contains("button", "登录").click();
-
-        cy.wait("@tokenRequest");
-        cy.wait("@userRequest");
-        cy.contains(".el-message", "System unavailable").should("be.visible");
-        cy.contains("button", "登录").should("not.be.disabled");
-        cy.getCookie("TOKEN").should("not.exist");
-    });
-
-    it("clears partial authentication when menu loading fails", () => {
-        cy.intercept("POST", "**/oauth2/token", {
-            statusCode: 200,
-            body: {access_token: "temporary-token"},
-        });
-        cy.intercept("GET", "**/api/admin/api/v1/users/me*", {
-            statusCode: 200,
-            body: {success: true, data: {roles: [], perms: []}},
-        });
-        cy.intercept("GET", "**/api/admin/api/v1/menus/routes*", {
-            statusCode: 503,
-            body: {error_description: "Menu unavailable"},
-        }).as("routesRequest");
-
-        cy.visit("/#/login");
-        cy.contains("button", "登录").click();
-
-        cy.wait("@routesRequest");
-        cy.contains(".el-message", "Menu unavailable").should("be.visible");
-        cy.contains("button", "登录").should("not.be.disabled");
-        cy.getCookie("TOKEN").should("not.exist");
-    });
-
-    it("keeps menus without role restrictions", () => {
-        cy.intercept("POST", "**/oauth2/token", {
-            statusCode: 200,
-            body: {access_token: "valid-token"},
-        });
-        cy.intercept("GET", "**/api/admin/api/v1/users/me*", {
-            statusCode: 200,
-            body: {success: true, data: {roles: ["ADMIN"], perms: []}},
-        });
-        cy.intercept("GET", "**/api/admin/api/v1/menus/routes*", {
-            statusCode: 200,
-            body: {
-                success: true,
-                data: [{path: "/home", meta: {title: "首页", roles: []}}],
-            },
-        }).as("routesRequest");
-
-        cy.visit("/#/login");
-        cy.contains("button", "登录").click();
-
-        cy.wait("@routesRequest");
-        cy.window().then((win) => {
-            expect(win.localStorage.getItem("MENU")).to.contain("首页");
-        });
-    });
-});
+    it("loads menus only after establishing the session", () => {
+        cy.intercept("GET", "/bff/session", {body: {user: "fixture", csrf: "test-csrf"}})
+        cy.intercept("GET", "**/api/admin/api/v1/users/me*", {body: {success: true, data: {username: "fixture", roles: [], perms: []}}})
+        cy.intercept("GET", "**/api/admin/api/v1/menus/routes*", {body: {success: true, data: []}}).as("menus")
+        cy.visit("/")
+        cy.wait("@menus")
+        cy.window().should(win => expect(win.localStorage.getItem("USER_INFO")).to.contain("fixture"))
+    })
+    it("redirects to IAM logout without a second Admin confirmation", () => {
+        cy.intercept("GET", "/bff/session", {body:{user:"fixture",csrf:"test-csrf"}})
+        cy.intercept("GET", "**/api/admin/api/v1/users/me*", {body:{success:true,data:{username:"fixture",roles:[],perms:[]}}})
+        cy.intercept("GET", "**/api/admin/api/v1/menus/routes*", {body:{success:true,data:[{path:"/dashboard",name:"dashboard",meta:{title:"首页"}}]}}).as("menus")
+        cy.intercept("POST", "**/bff/logout", {statusCode:204,headers:{"X-BFF-Logout-Url":"/iam-logout-fixture"}}).as("logout")
+        cy.intercept("GET", "/iam-logout-fixture", {body:"IAM logout confirmation"})
+        cy.visit("/")
+        cy.wait("@menus")
+        cy.contains(".user-bar .user-avatar:visible", "fixture").click()
+        cy.contains(".el-dropdown-menu__item:visible", "退出登录").click()
+        cy.wait("@logout")
+        cy.location("pathname").should("eq", "/iam-logout-fixture")
+    })
+})

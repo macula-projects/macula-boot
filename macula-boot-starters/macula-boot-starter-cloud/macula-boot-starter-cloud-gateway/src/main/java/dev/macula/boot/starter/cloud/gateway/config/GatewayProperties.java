@@ -25,7 +25,9 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code GatewayProperties} 网关配置
@@ -79,6 +81,25 @@ public class GatewayProperties {
     /** 网关内部 JWT 签名配置；默认值兼容既有部署。 */
     private Jwt jwt = new Jwt();
 
+    /** 标准转发头的 HTTP 出站设置。 */
+    private ForwardedHeaders forwardedHeaders = new ForwardedHeaders();
+
+    /**
+     * 网关亲自读取 TCP 对端，只从显式列出的代理接受转发链。
+     *
+     * @since 6.1.0
+     */
+    @Getter
+    @Setter
+    public static final class ForwardedHeaders {
+        /** 是否由本 Starter 统一清理并生成标准转发头。 */
+        private boolean enabled;
+
+        /** 允许发布重定向协议和 authority 的公开 Origin。 */
+        private List<String> publicOrigins = new ArrayList<>();
+    }
+
+
     /**
      * 校验缓存上限，防止以非正数意外关闭限制。
      * @param size 大于零且不超过 int 容量的字节数
@@ -98,12 +119,12 @@ public class GatewayProperties {
     @Getter
     @Setter
     public static final class Jwt {
-        /** file/classpath 私钥库位置，默认资源仅为兼容用途。 */
-        private String keyStore = "classpath:jwk/jose.jks";
+        /** 显式配置的 file/classpath 私钥库位置。 */
+        private String keyStore;
         /** KeyStore 格式，默认 JKS，也支持 PKCS12。 */
         private String keyStoreType = "JKS";
-        /** 私钥库密码，默认值保留旧部署兼容，生产须覆盖。 */
-        private String keyStorePassword = "felord.cn";
+        /** 私钥库密码，由应用注入。 */
+        private String keyStorePassword;
         /** RSA 私钥条目别名。 */
         private String keyAlias = "jose";
         /** 条目密码；未提供时使用私钥库密码。 */
@@ -128,7 +149,33 @@ public class GatewayProperties {
      */
     @Data
     public static final class ProtectUrl {
+        /** 强制对外分发的 URL 保护清单使用 SM4 加密。 */
+        private boolean forceCrypto = false;
+
         private List<String> crypto = new ArrayList<>();
         private List<String> sign = new ArrayList<>();
+
+        /** 按 IAM 场景值配置入口 URL 的 Ant 表达式。 */
+        private Map<String, List<String>> sensitive = Map.of();
+
+        /**
+         * 装载完整的规则快照。场景规则必须有可用的入口路径。
+         *
+         * @param sensitive 符合 IAM 场景格式的 Ant 路径规则
+         * @throws IllegalArgumentException 场景或路径格式无效
+         */
+        public void setSensitive(Map<String, List<String>> sensitive) {
+            Map<String, List<String>> validated = new LinkedHashMap<>();
+            sensitive.forEach((scene, patterns) -> {
+                if (!scene.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}") || patterns == null
+                    || patterns.isEmpty() || patterns.size() > 64
+                    || patterns.stream().anyMatch(pattern -> pattern == null || !pattern.startsWith("/")
+                        || pattern.length() > 256 || pattern.matches("(?s).*[#\\r\\n].*"))) {
+                    throw new IllegalArgumentException("敏感场景或入口路径配置无效");
+                }
+                validated.put(scene, List.copyOf(patterns));
+            });
+            this.sensitive = Map.copyOf(validated);
+        }
     }
 }

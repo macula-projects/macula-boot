@@ -43,59 +43,55 @@
 </template>
 
 <script>
-import {useTenantStore} from '@/stores/tenant';
-import {mapActions} from 'pinia';
+import {ElMessageBox, ElLoading, ElMessage} from 'element-plus'
+import {useTenantStore} from '@/stores/tenant'
+import {mapActions} from 'pinia'
+import {logout} from '@/utils/adminAuthSession'
 
 export default {
   data() {
-    return {
-      userName: "",
-      userNameF: ""
-    }
+    return {userName: '', userNameF: '', isLoggingOut: false}
   },
   created() {
-    var userInfo = this.$TOOL.data.get("USER_INFO");
-    this.userName = userInfo.username;
-    this.userNameF = this.userName.substring(0, 1);
+    const user = this.$TOOL.data.get('USER_INFO')
+    this.userName = user.username
+    this.userNameF = user.username.substring(0, 1)
   },
   methods: {
     ...mapActions(useTenantStore, ['clearTenantOptions']),
-    //个人信息
-    handleUser(command) {
-      if (command == "clearCache") {
-        ElMessageBox.confirm('清除缓存会将系统初始化，包括登录状态、主题、语言设置等，是否继续？', '提示', {
-          type: 'info',
-        }).then(() => {
+    async handleUser(command) {
+      if (this.isLoggingOut || !['clearCache', 'outLogin'].includes(command)) return
+      const clearCache = command === 'clearCache'
+      this.isLoggingOut = true
+      try {
+        if (clearCache) await ElMessageBox.confirm('清除缓存将退出当前会话并重置本地设置，是否继续？', '提示', {
+          type: 'warning', confirmButtonText: clearCache ? '清除' : '退出', confirmButtonClass: 'el-button--danger'
+        })
+      } catch {
+        this.isLoggingOut = false
+        return
+      }
+      try {
+        const target = await logout({localOnly: clearCache})
+        if (target) { window.location.assign(target); return }
+        this.clearTenantOptions()
+        if (clearCache) {
           const loading = ElLoading.service({fullscreen: true})
           this.$TOOL.data.clear()
-          this.clearTenantOptions()
-          this.$router.replace({path: '/login'})
-          setTimeout(() => {
-            loading.close()
-            location.reload()
-          }, 1000)
-        }).catch(() => {
-          //取消
-        })
-      }
-      if (command == "outLogin") {
-        ElMessageBox.confirm('确认是否退出当前用户？', '提示', {
-          type: 'warning',
-          confirmButtonText: '退出',
-          confirmButtonClass: 'el-button--danger'
-        }).then(() => {
-          this.$TOOL.data.clear()
-          this.clearTenantOptions()
-          this.$router.replace({path: '/login'});
-        }).catch(() => {
-          //取消退出
-        })
+          await this.$router.replace({path: '/login'})
+          loading.close()
+          location.reload()
+        } else {
+          await this.$router.replace({path: '/login'})
+        }
+      } catch {
+        ElMessage.error('退出登录失败，请稍后重试。')
+      } finally {
+        this.isLoggingOut = false
       }
     },
-    //全屏
     screen() {
-      var element = document.documentElement;
-      this.$TOOL.screen(element)
+      this.$TOOL.screen(document.documentElement)
     }
   }
 }

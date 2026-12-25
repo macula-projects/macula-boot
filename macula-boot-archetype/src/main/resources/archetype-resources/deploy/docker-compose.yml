@@ -198,7 +198,11 @@ services:
     environment:
       <<: *app-environment
       SERVER_PORT: "6000"
-      OAUTH2_INTROSPECTION_URI: ${symbol_dollar}{MACULA_CLOUD_IAM_INTERNAL_URL:-http://host.docker.internal:9010}/oauth2/introspect
+      ADMIN_BFF_ENABLED: ${symbol_dollar}{ADMIN_BFF_ENABLED:-false}
+      ADMIN_BFF_ORIGIN: ${symbol_dollar}{ADMIN_BFF_ORIGIN:-https://${rootArtifactId}-admin.${rootArtifactId}-dev.kiri.local}
+      ADMIN_BFF_CLIENT_ID: ${symbol_dollar}{ADMIN_BFF_CLIENT_ID:-}
+      ADMIN_BFF_CLIENT_SECRET: ${symbol_dollar}{ADMIN_BFF_CLIENT_SECRET:-}
+      IAM_ISSUER_URI: ${symbol_dollar}{IAM_ISSUER_URI:-https://macula-cloud-iam.macula-cloud-dev.kiri.local}
       MACULA_CLOUD_REDIS_HOST: ${symbol_dollar}{MACULA_CLOUD_REDIS_HOST:-host.docker.internal}
       MACULA_CLOUD_REDIS_PORT: ${symbol_dollar}{MACULA_CLOUD_REDIS_PORT:-16379}
     ports:
@@ -217,13 +221,6 @@ services:
         VITE_MODE: docker
         VITE_APP_API_BASEURL: /api
     image: ${symbol_dollar}{IMAGE_REGISTRY:-local}/${rootArtifactId}-admin:${symbol_dollar}{IMAGE_TAG:-${version}}
-    environment:
-      MACULA_CLOUD_IAM_URL: ${symbol_dollar}{MACULA_CLOUD_IAM_URL:-http://127.0.0.1:9010}
-      VITE_APP_OAUTH_CLIENT_ID: ${symbol_dollar}{VITE_APP_OAUTH_CLIENT_ID:-e4da4a32-592b-46f0-ae1d-784310e88423}
-      VITE_APP_OAUTH_CLIENT_SECRET: ${symbol_dollar}{VITE_APP_OAUTH_CLIENT_SECRET:-secret}
-      VITE_APP_OAUTH_SCOPE: ${symbol_dollar}{VITE_APP_OAUTH_SCOPE:-message.read message.write userinfo}
-      VITE_APP_DEMO_USERNAME: ${symbol_dollar}{VITE_APP_DEMO_USERNAME:-admin}
-      VITE_APP_DEMO_PASSWORD: ${symbol_dollar}{VITE_APP_DEMO_PASSWORD:-admin}
     extra_hosts:
       - host.docker.internal:host-gateway
     ports:

@@ -21,6 +21,38 @@
 
 ## 使用配置
 
+### 标准转发头
+
+如果应用只接受已由 CLB/Nginx 清理并重建的转发头，可像 Macula Cloud 一样在网关应用显式使用 `@Import({ForwardedHeadersWebFilter.class, ForwardedRequestHeadersFilter.class})`，保持 `server.forward-headers-strategy: none`。入口负责核实客户端 IP 与外部 Host，重写 `X-Forwarded-For`、`X-Forwarded-Host`、`X-Forwarded-Proto` 和必要的端口及前缀。网关取重建链的首个 IP，在 BFF 清理前保存信息，向 HTTP 下游只发布一组标准头。此用法不需要代理 IP 或公开域名名单，必须禁止绕过入口直连。BFF 自身的同源检查仍使用登记的 Origin。
+
+#### 网关自行校验代理的部署
+
+普通 Bearer、匿名 HTTP 路由和 BFF 共用同一套标准转发头。功能默认关闭，关闭时继续使用 Spring Cloud Gateway 的原有过滤行为。启用时 Gateway 必须显式保留底层连接地址。
+
+```yaml
+server:
+  forward-headers-strategy: none
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          trusted-proxies: '192[.]0[.]2[.]10'
+macula:
+  gateway:
+    forwarded-headers:
+      enabled: true
+      public-origins:
+        - https://admin.example.com:8443
+```
+
+
+仅用 Spring Cloud Gateway 官方 `spring.cloud.gateway.server.webflux.trusted-proxies` 配置实际接入 Gateway 的受控代理。取值为匹配代理地址的 Java 正则。BFF 在认证阶段会清除入站转发头，因此统一出站模式在 BFF 前按同一个规则捕获可信来源，再生成标准头。外部代理须清理客户端提供的转发字段，重新生成 `X-Forwarded-For` 和可信的单值 `X-Forwarded-Host`、`X-Forwarded-Proto`，以及可选的 `X-Forwarded-Port`、`X-Forwarded-Prefix`。TLS 在外部终止时，填写公众协议和显式非默认端口。BFF 的公开 Host 继续按原有 Origin 边界校验。
+
+Gateway 在出站前移除原始 `Forwarded` 和全部 `X-Forwarded-*`，按可信输入和实际路由写回一组 `X-Forwarded-*`。地址来自右向左核验的可信代理链或实际 TCP 对端。公开 scheme、Host 和端口只发布已匹配 `public-origins` 或已启用 BFF Origin 的值。直连请求使用 Gateway 实际连接协议和单值 Host 匹配。启用时，`PreserveHostHeader` 仅对与已验证的公开 authority 一致的原始 Host 生效。没有公开 Origin 仍可传递客户端 IP。前缀由合法的入口前缀和网关实际裁剪的路径段组成。应用 IP 白名单继续检查实际连接对端。
+
+Servlet 下游可通过 Spring 的 `server.forward-headers-strategy: framework` 读取来源和外部 URL。启用下游接收前，先核验所有可达的 Gateway 都会清理原始转发字段，并通过网络隔离保证下游端口仅接受可信转发。回滚 Gateway 前先关闭对应下游的头适配，或将回滚节点与该下游隔离。
+
 下面摘取当前 [Alibaba Gateway application.yml](../../../macula-boot-examples/macula-example-alibaba-gateway/src/main/resources/application.yml) 的 local 网关配置，需与 [Alibaba 配置](../macula-boot-starter-cloud-alibaba/README.md) 的公共及 profile 段合并，不是完整启动文件。Tencent 对应配置见 [Tencent Gateway application.yml](../../../macula-boot-examples/macula-example-tencent-gateway/src/main/resources/application.yml)。
 
 ```yaml
@@ -68,7 +100,7 @@ macula:
 
 | samples 配置 | 说明 |
 | --- | --- |
-| `server.port` / `server.http.port` | Alibaba 为 HTTPS `5443` / HTTP `5000`，分别由 `SERVER_PORT` / `SERVER_HTTP_PORT` 覆盖；HTTP 扩展端口需示例中的配套 Java 配置 |
+| `server.port` | Alibaba 本地 IDE 保留 HTTPS 5443 和 HTTP 5099，Docker 使用 5099，由入口代理提供 HTTPS。 |
 | `server.ssl.*` | Alibaba 示例使用 classpath 证书；生产替换证书及口令 |
 | `spring.cloud.gateway.server.webflux.routes` | HTTP / WebSocket 路由；Tencent 示例转发到 `macula-example-tencent-consumer`，端口为 HTTP `4000` |
 | `spring.cloud.gateway.server.webflux.globalcors` | Alibaba 示例仅允许列出的本地来源；生产须替换为实际可信前端来源 |
@@ -84,7 +116,9 @@ macula:
 | --- | --- | --- |
 | `sign-switch` / `crypto-switch` | `true` / `true` | 签名 / 加解密全局开关；对应过滤器还需 CryptoService Bean |
 | `force-sign` / `force-crypto` | `true` / `false` | 是否强制校验已配置的受保护接口 |
+| `protect-urls.force-crypto` | `false` | 是否强制 `GET /gateway/protect/urls` 返回加密清单 |
 | `protect-urls.sign` / `protect-urls.crypto` | 空列表 | 需签名 / 加密的路径 |
+| `protect-urls.sensitive` | 空映射 | 由 Starter 拦截并交给 IAM 判定，键为场景值，值为入口 URL Ant 表达式列表 |
 | `trace-id-response-header-enabled` | `true` | 有有效 Span 时输出 `x-traceId` |
 | `gray.enabled` | `false` | 启用网关灰度路由处理 |
 | `apikey.enabled` | `true` | 允许 API Key 接入；关闭后仍保留 GlobalFilter，拒绝携带 API Key 的 Gateway 请求 |
@@ -102,6 +136,27 @@ API Key 和 HMAC 使用所属应用的接口授权。普通 Bearer 继续按现�
 
 ## 核心功能
 
+### 敏感接口 MFA
+
+引入 Gateway Starter 后，在 IAM 配置同名敏感业务策略，然后填写网关入口路径：
+
+```yaml
+macula:
+  gateway:
+    protect-urls:
+      sensitive:
+        mobile:
+          - /customer/api/mobile/**
+        realname:
+          - /customer/api/realname/**
+```
+
+Starter 自动装配过滤器，默认复用 `spring.security.oauth2.resourceserver.opaquetoken.*` 的网关客户端凭据，向同一个 IAM 服务调用 `POST /oauth2/mfa/gateway/check` 和 `POST /oauth2/mfa/gateway/verify`。平台可提供自己的 `SensitiveMfaIamClient` Bean。空清单时请求直接通过此过滤器。
+
+网关 MFA 拒绝响应使用 `Result`。首次需要补验时返回 HTTP 403，`code` 为 `MFA_REQUIRED`，`data` 包含 `mfa_token`、`expiresIn`、`factors`。前端沿用 IAM 发码接口，重试时携带原 Access Token 及 `X-Macula-Mfa-Token`、`X-Macula-Mfa-Factor`、`X-Macula-Mfa-Code`。Gateway 在转发前移除这三个请求头。跨域部署需将它们加入允许头列表。
+
+Gateway 在共享 Redis 存放已通过证明至 IAM 指定的到期时间。原认证授权通过且缓存命中时直接转发，MFA 过滤器无需调用 IAM，也不计入 IAM 限量。Access Token 的有效性和撤销由原 Gateway 认证链处理。实际经过 IAM 放行的请求才计入窗口，上限超额返回 HTTP 429。
+
 ### Trace ID 响应头
 
 网关通过 Micrometer `Tracer` 读取当前 Span，并在有效上下文中返回兼容的 `x-traceId` 响应头。
@@ -115,20 +170,20 @@ macula:
 
 ### Token认证
 
-`spring.security.oauth2.resourceserver.jwt.issuer-uri` 用于下游 JWT 的签发者标识，默认 `http://127.0.0.1:9010`。签名密钥支持以下网关配置。未配置时保留原 `classpath:jwk/jose.jks`、`jose` 别名及原密码，旧部署签发密钥和下游验证关系不变；默认组件加载内置材料时输出 WARN。内置私钥公开，生产应配置独立签名材料，这次兼容调整不消除默认密钥风险。
+`spring.security.oauth2.resourceserver.jwt.issuer-uri` 用于补齐下游 JWT 的签发者标识，未设置时读取 `IAM_ISSUER_URI`。两者均为空时不补写 `iss`。升级前请显式配置与下游契约一致的 HTTPS Issuer。Starter 的默认签名提供者要求应用显式配置私钥库。使用旧内置密钥的部署，升级前为各 Gateway 实例配置同一份独立密钥，并确认下游能刷新 Gateway 的 `/oauth2/jwks`。
 
 | 属性 | 默认值 / 行为 |
 | --- | --- |
-| `macula.gateway.jwt.key-store` | `classpath:jwk/jose.jks`；支持 `classpath:` 或 `file:` |
+| `macula.gateway.jwt.key-store` | 必填，支持 `classpath:` 或 `file:` |
 | `macula.gateway.jwt.key-store-type` | `JKS`，可配置 `PKCS12` |
-| `macula.gateway.jwt.key-store-password` | 保留原默认值，生产通过环境变量注入 |
+| `macula.gateway.jwt.key-store-password` | 必填，通过环境变量或配置中心注入 |
 | `macula.gateway.jwt.key-alias` | `jose` |
 | `macula.gateway.jwt.key-password` | 未提供时使用 KeyStore 密码 |
 | `macula.gateway.max-cached-body-size` | `10MB`，即 10,485,760 字节；必须大于零且不超过 2,147,483,647 字节 |
 
 可使用 Spring 标准环境变量 `MACULA_GATEWAY_JWT_KEY_STORE`、`MACULA_GATEWAY_JWT_KEY_STORE_TYPE`、`MACULA_GATEWAY_JWT_KEY_STORE_PASSWORD`、`MACULA_GATEWAY_JWT_KEY_ALIAS`、`MACULA_GATEWAY_JWT_KEY_PASSWORD` 覆盖，也可在配置中心设置同名属性。显式资源、密码或别名错误会启动失败，不静默回退。
 
-自定义 `JWKSource<SecurityContext>` 或 `JwtEncoder` Bean 分别按类型优先。仅替换编码器时，仍创建默认 JWKSource，兼容 `JwtEncoder customEncoder(JWKSource<SecurityContext> source)` 的原有装配方式；因此默认 source 的显式 KeyStore 配置也必须有效。使用独立密钥体系的编码器应同时提供对应的 JWKSource。密码不进入配置对象 toString 或异常消息。
+可注册自己的 `SigningKeyProvider` Bean 替换 KeyStore 加载器，也可直接注册 `JWKSource<SecurityContext>` 或 `JwtEncoder` Bean 覆盖对应装配。仅替换编码器时，仍创建默认 JWKSource，兼容 `JwtEncoder customEncoder(JWKSource<SecurityContext> source)` 的原有装配方式；因此仍需提供有效的签名密钥来源。使用独立密钥体系的编码器应同时提供对应的 JWKSource。密码不进入配置对象 toString 或异常消息。
 
 签名/加密的 POST、PUT、PATCH 请求在本过滤器首次聚合时按实际字节数限制，包括未知 Content-Length 的分块流；聚合超限通过标准 HTTP 413 异常终止后续订阅。已有非 null 缓存对象按原逻辑直接传递，不转换类型、不重复读取或重新限额；保留原 defaultIfEmpty/doOnNext/then 链及链构造时机。普通未进入缓存分支的请求保持原行为。可用 `MACULA_GATEWAY_MAX_CACHED_BODY_SIZE` 调整，不能用 0 或负数关闭限制。过滤器不记录密钥和请求/响应明文。
 
@@ -302,13 +357,30 @@ public class CryptoLocaleServiceImpl implements CryptoService, InitializingBean 
 }
 ```
 
+#### 保护清单迁移
+
+```yaml
+macula:
+  gateway:
+    protect-urls:
+      force-crypto: true
+```
+
+| 清单请求 | 默认兼容模式 | 强制模式 |
+| --- | --- | --- |
+| 两个加密头都未提供 | `Result.data` 是明文对象 | `API_CRYPTO_KEY_NOT_EXIST` |
+| 两个加密头有效 | `Result.data` 是 SM4 密文字符串 | `Result.data` 是 SM4 密文字符串 |
+| 请求加密参数无效或处理失败 | `API_CRYPTO_ERROR` | `API_CRYPTO_ERROR` |
+
+清单响应设置 `Cache-Control: no-store`。加密清单使用独立有界队列，队列满时返回 `API_CRYPTO_ERROR`。跨域部署需在现有 Gateway CORS 策略中允许 `sm4-key` 和 `sym-alg`，同源 SPA/BFF 继续使用现有入口校验。先部署兼容模式的 Gateway，再迁移前端，之后逐环境开启强制模式。需要临时恢复旧前端时，先关闭该开关。清单开关独立于业务接口的 `macula.gateway.force-crypto`。
+
 #### 前端流程
 
 - 密钥协商
-    - 前端获取需要加密或者签名的接口：/gateway/protect/urls，返回{ crypto: [], sign: [] }，如果与当前请求匹配，则执行下述流程
-    - 前端获取公钥：/gateway/protect/key
-    - 前端根据URL规则判断是否要加密和签名
-    - 前端随机产生一串密钥key并使用SM4公钥加密，将该密钥放入HTTP请求头`sm4-key`
+    - 先从 `GET /gateway/protect/key` 获取 Gateway 的 SM2 公钥。
+    - 随机生成一次性 SM4 密钥，用 SM2 公钥封装。调用 `GET /gateway/protect/urls` 时传入 `sm4-key: <封装后的密钥>` 和 `sym-alg: SM4`。
+    - 用该 SM4 密钥解密响应 `Result.data`，解析为 `{ crypto: [], sign: [] }`。初始化或刷新时加载，后续按原始入口路径本地匹配。
+    - 业务加密请求单独生成 SM4 密钥，并通过同样的 SM2 公钥封装。
 - 请求加密
   - 前端对GET的Query参数param1=value1&param2=value2用上述随机串key进行SM4加密（注意param要排序）
   - 前端对POST的JSON Body用上述key进行SM4加密
@@ -500,6 +572,94 @@ Spring Security 在认证前复用 `spring.cloud.gateway.server.webflux.globalco
 
 `/gateway/protect/key` 与 `/gateway/protect/urls` 早于安全链处理，端点自身执行跨域校验；拒绝和预检均提前结束，不生成配置正文。
 
-生产环境使用明确的 `allowed-origins`，包含协议及必要端口。Alibaba 示例只列出 HTTP `localhost`/`127.0.0.1:5099` 与 HTTPS `localhost`/`127.0.0.1:5443`；额外的独立前端端口须显式加入。示例保留允许方法和请求头的通配规则以兼容演示，生产应按接口需要收窄，并保留实际 Authorization、Content-Type 及签名请求头。
+生产环境使用明确的 `allowed-origins`，包含协议及必要端口。Alibaba 示例的 Docker 环境通过 `GATEWAY_PUBLIC_ORIGIN` 声明 HTTPS 来源，IDE 保留本机端口。示例保留允许方法和请求头的通配规则以兼容演示，生产应按接口需要收窄，并保留实际 Authorization、Content-Type 及签名请求头。
 
 纯 Bearer Header 认证不要求 `allow-credentials: true`，示例将其关闭。网关沿用显式 Token 认证及 CSRF 禁用；若代理的登录、刷新或业务接口依赖 Cookie/Session，须单独设计 CSRF 防护，不能仅依赖 CORS。Query Token 兼容行为保持不变，应避免在日志中记录凭据。
+
+### SPA BFF
+
+SPA 使用接口加密或签名时，同源入口还需转发 `GET /gateway/protect/key` 和 `GET /gateway/protect/urls`。两者在同源校验后提供现有公钥和保护规则。启用加密的多副本部署应为 `CryptoService` 配置共享 SM2 密钥，或确保获取公钥和提交加密请求到达同一实例。
+
+BFF 会话经过认证后，原有 `macula.gateway.security.ignore-urls` 继续豁免 URL 角色校验。角色授权拒绝采用既有 HTTP 401 及业务错误体。
+
+每个 SPA 独立发布。入口代理在同一 HTTPS Origin 提供页面，并把 `/bff/` 端点和业务 API 请求转给同一 Gateway。代理保留公开 `Host`（含非默认端口）和 Gateway 路由使用的业务路径，并清理客户端传入的 `Forwarded` 和 `X-Forwarded-*`。Gateway 根据 `Host` 选择登记，从登记的 Origin 构造回调和登录回跳。TLS 可在入口代理终止。使用标准转发头功能时，受信入口按公开地址重新生成转发头。见[标准转发头](#标准转发头)。
+
+在使用 Gateway 的应用中引入可选依赖 `org.springframework.security:spring-security-oauth2-client`，由 Macula Boot 管理版本。通过既有资源服务器配置提供 IAM 内省端点。为每个 SPA 在 IAM 登记支持授权码、PKCE S256 和刷新授权的机密客户端。BFF 使用 `client_secret_basic` 和客户端获准的 OAuth Scope。
+
+#### 单 SPA 配置
+
+现有 `macula.gateway.bff.origin` 和 `macula.gateway.bff.oauth.*` 继续可用，Redis 会话格式沿用。Cookie 沿用原有 HttpOnly 会话凭据协议。在 IAM 登记精确回调 `https://app.example.com/bff/oauth2/callback`。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      origin: https://app.example.com
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      oauth:
+        client-id: orders-web
+        client-secret: ${BFF_CLIENT_SECRET}
+        authorization-uri: https://iam.example.com/oauth2/authorize
+        token-uri: https://iam.example.com/oauth2/token
+```
+
+#### 多 SPA 配置与本地联调
+
+使用 `macula.gateway.bff.clients.<name>.origin` 和 `macula.gateway.bff.clients.<name>.oauth.*` 按 SPA 分别登记。登记名使用小写字母、数字和连字符，并用于生成稳定的 Cookie 名。全局 `idle-timeout` 和 `absolute-timeout` 适用于所有登记。启用时须在单 SPA 和多 SPA 配置中选一种，缺少必填项或重复 Origin 会拒绝启动。HTTPS 默认端口和主机名大小写会归一化。
+
+```yaml
+macula:
+  gateway:
+    bff:
+      enabled: true
+      idle-timeout: 30m
+      absolute-timeout: 8h
+      clients:
+        admin:
+          origin: https://admin.example.test
+          oauth:
+            client-id: admin-web
+            client-secret: ${BFF_ADMIN_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+        orders:
+          origin: https://orders.example.test
+          oauth:
+            client-id: orders-web
+            client-secret: ${BFF_ORDERS_CLIENT_SECRET}
+            authorization-uri: https://iam.example.com/oauth2/authorize
+            token-uri: https://iam.example.com/oauth2/token
+```
+
+分别在 IAM 登记以下精确回调。
+
+| SPA | 浏览器入口 | IAM 回调 |
+| --- | --- | --- |
+| admin | `https://admin.example.test` | `https://admin.example.test/bff/oauth2/callback` |
+| orders | `https://orders.example.test` | `https://orders.example.test/bff/oauth2/callback` |
+
+两个入口的 `/bff/**` 和业务请求均代理到同一个 Gateway。Vite 联调时为对应代理设置 `changeOrigin: false`，使 Gateway 分别收到 `Host: admin.example.test` 和 `Host: orders.example.test`。每个页面用相对路径调用自己的 BFF 和 API。在同一个浏览器分别登录后，退出一侧，另一侧的会话仍可使用。
+
+启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户、MFA 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。敏感业务发码辅助端点按实际 IAM 契约接入，示例使用可直接输入测试码的 TOTP。
+
+浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前登记的 BFF 会话。未登记 Host 访问 BFF 专用端点返回 `404`，普通 API 继续沿用既有规则。浏览器不调用 IAM Token 端点。
+
+多 SPA 模式为每条登记使用独立的登录和会话 Cookie，例如 `__Host-macula-bff-admin-login` 和 `__Host-macula-bff-admin-session`。浏览器会向同一主机的不同端口发送匹配该主机的 Cookie。Gateway 只读写当前登记的 Cookie，业务转发时移除整个 Cookie 头。需要浏览器主机级隔离的部署为各 SPA 使用独立主机名。
+
+Gateway 副本使用同一个网关 Redis 和同一套 BFF 登记。Redis 按公开 Origin 与 OAuth `client-id` 隔离各登记。继续使用旧单 SPA 配置时原会话可用，切换至多 SPA 后用户需重新登录。更改登记名、客户端或 Origin 后亦需重新登录。完成所有副本配置切换后再开放第二个 SPA。
+
+#### 从本地端口迁移到 HTTPS
+
+浏览器 Origin 和授权端点按显式 HTTP/HTTPS 配置通信。Cookie 始终使用 HttpOnly 与 SameSite；HTTPS Origin 使用 `__Host-` 名称和 Secure，HTTP Origin 使用普通名称。策略不依赖主机类型或 profile。先同步客户端的精确回调、代理公开 Host 和登录入口，再让用户重新登录。
+
+授权和 Token 地址均按显式配置使用 HTTP/HTTPS，不按主机名或 profile 增加特例。在受控容器网络内可配置 `http://macula-cloud-iam:9010/oauth2/token`；跨网络使用证书受信任的 HTTPS。旧的 `local-http-token-host` 和 `internal-token-host` 配置均已删除。
+
+生产环境限制 Redis 访问并保护 Redis 持久化数据与客户端秘密。入口访问日志应排除 Cookie、Authorization 和回调查询参数。BFF 默认关闭。停用时先停止从 SPA 入口向 Gateway 转发 BFF 请求，再设置 `macula.gateway.bff.enabled=false`。
+
+#### 联动退出 IAM
+
+Gateway 可选配置 `oauth.logout-uri` 为现有 IAM `/logout`，沿用 IAM Issuer，不增加前端 `.env` URL。普通退出先以 CSRF POST 清理 BFF，成功后跳转 IAM 原确认页；仅在 IAM 确认一次，再通过原 CSRF POST 清理 IAM 会话和 Remember-me，返回已登记 Origin 的 `/login`。在 IAM 取消时 Admin 已退出，IAM 保持登录。清缓存仍仅本地退出。未配置该地址时维持 BFF 本地退出。使用原有 HttpOnly Cookie，不引入票据、Redis 意图或新 Cookie 协议。
+
+`POST /bff/logout` 保持 204；可选 `X-BFF-Logout-Url` 包含配置的退出页、公开客户端 ID 与固定返回地址。`?scope=local` 不返回 IAM 跳转。IAM 仅接受已启用 WEB_SERVER/BROWSER 客户端登记 Origin 下的精确 `/login`，无效返回参数沿用 `/login?logout`；不允许 GET 直接注销。

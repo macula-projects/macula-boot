@@ -117,6 +117,17 @@ class AccessRuleUtilsTest {
         assertThatIllegalArgumentException().isThrownBy(() -> AccessRuleUtils.normalizeIps(" ".repeat(2001)));
     }
 
+    /** 公共入口独立返回地址字节，并维持严格数字地址约定。 */
+    @Test
+    void parsesIpLiteralsWithoutResolvingHostNames() {
+        assertThat(AccessRuleUtils.parseIpLiteral("192.0.2.7")).containsExactly((byte) 192, (byte) 0, (byte) 2, (byte) 7);
+        assertThat(AccessRuleUtils.parseIpLiteral("2001:db8::7")).hasSize(16);
+        assertThat(AccessRuleUtils.parseIpLiteral("::ffff:192.0.2.7")).hasSize(16);
+        for (String invalid : new String[] { null, "localhost", "192.0.2.7/24", "fe80::1%eth0", "127.1" }) {
+            assertThatIllegalArgumentException().isThrownBy(() -> AccessRuleUtils.parseIpLiteral(invalid));
+        }
+    }
+
     /** 仅为测试中固定的 IP 字面量提供地址字节。 */
     private boolean matches(String rules, String literal) throws Exception {
         return AccessRuleUtils.matchesIp(rules, InetAddress.getByName(literal).getAddress());

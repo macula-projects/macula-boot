@@ -33,6 +33,11 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
             <groupId>dev.macula.boot</groupId>
             <artifactId>macula-boot-commons</artifactId>
         </dependency>

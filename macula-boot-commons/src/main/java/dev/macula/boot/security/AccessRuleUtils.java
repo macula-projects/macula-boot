@@ -142,6 +142,20 @@ public final class AccessRuleUtils {
         return new Network(normalized, prefix);
     }
 
+    /**
+     * 解析未携带端口、CIDR 或 zone 的 IPv4/IPv6 字面量，全程不查询 DNS。
+     *
+     * @param literal 地址字面量
+     * @return 独立的地址字节数组
+     * @throws IllegalArgumentException 地址为空或格式不合法
+     */
+    public static byte[] parseIpLiteral(String literal) {
+        if (literal == null || literal.length() > 64) {
+            throw new IllegalArgumentException("IP 地址格式不合法");
+        }
+        return parseAddress(literal);
+    }
+
     /** 只按数值解析地址，IPv6 压缩和末尾 IPv4 均不经过 InetAddress/DNS。 */
     private static byte[] parseAddress(String literal) {
         if (literal.matches("(?:0|[1-9][0-9]{0,2})(?:\\.(?:0|[1-9][0-9]{0,2})){3}")

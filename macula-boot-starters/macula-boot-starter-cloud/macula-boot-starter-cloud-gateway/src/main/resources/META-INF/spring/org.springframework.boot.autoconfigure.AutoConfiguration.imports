@@ -1,1 +1,2 @@
 dev.macula.boot.starter.cloud.gateway.config.GatewayAutoConfiguration
+dev.macula.boot.starter.cloud.gateway.bff.BffAutoConfiguration

@@ -90,8 +90,12 @@
         <rocketmq-spring.version>2.3.6</rocketmq-spring.version>
         <springdoc.version>3.1.1</springdoc.version>
         <snail-job.version>1.9.0</snail-job.version>
+        <!-- 与 Spring Cloud Alibaba 的 Sentinel 版本一致，仅管理其 BOM 未包含的适配器。 -->
+        <sentinel-adapter.version>1.8.9</sentinel-adapter.version>
+        <sentinel-grpc.version>1.76.0</sentinel-grpc.version>
+        <sentinel-httpclient4.version>4.5.14</sentinel-httpclient4.version>
         <dubbo.version>3.2.19</dubbo.version>
-        <seata.version>2.5.0</seata.version>
+        <seata.version>2.7.0</seata.version>
         <bouncycastle.version>1.86</bouncycastle.version>
         <xfile.version>2.3.0</xfile.version>
         <minio.version>9.0.3</minio.version>
@@ -193,6 +197,16 @@
             <dependency>
                 <groupId>dev.macula.boot</groupId>
                 <artifactId>macula-boot-starter-cache</artifactId>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.macula.boot</groupId>
+                <artifactId>macula-boot-starter-cloud-management</artifactId>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.macula.boot</groupId>
+                <artifactId>macula-boot-starter-cloud-alibaba-sentinel</artifactId>
                 <version>${revision}</version>
             </dependency>
             <dependency>
@@ -551,6 +565,21 @@
                 <version>${mapstruct-plus.version}</version>
             </dependency>
 
+            <dependency>
+                <groupId>com.alibaba.csp</groupId>
+                <artifactId>sentinel-apache-dubbo3-adapter</artifactId>
+                <version>${sentinel-adapter.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.csp</groupId>
+                <artifactId>sentinel-apache-httpclient-adapter</artifactId>
+                <version>${sentinel-adapter.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.csp</groupId>
+                <artifactId>sentinel-grpc-adapter</artifactId>
+                <version>${sentinel-adapter.version}</version>
+            </dependency>
             <!-- rocketmq -->
             <dependency>
                 <groupId>org.apache.rocketmq</groupId>

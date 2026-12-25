@@ -32,7 +32,7 @@ Macula Boot 面向 Java 微服务应用提供统一的依赖管理、自动配�
 | 数据访问 | `mybatis-plus`、`jpa`、`redis`、`cache` | 关系型数据库访问、Redis 与多级缓存 |
 | 分布式能力 | `lock4j`、`idempotent`、`leaderelection`、`seata`、`springretry` | 分布式锁、幂等、Leader 选举、事务与重试 |
 | 消息与任务 | `rocketmq`、`kafka`、`sender`、`task` | 消息队列、可靠消息、任务调度 |
-| 云原生 | `cloud-gateway`、`cloud-alibaba`、`cloud-tencent` | 网关、Nacos/Sentinel、Polaris 等服务治理能力 |
+| 云原生 | `cloud-management`、`cloud-gateway`、`cloud-alibaba`、`cloud-alibaba-sentinel`、`cloud-tencent` | 实例配置诊断、网关、Nacos、Sentinel 和 Polaris |
 | 可观测性 | `observability`、`auditlog`、`operationlog` | 统一 OTLP 指标、链路与日志，以及业务审计和操作日志 |
 | 业务集成 | `oss`、`tinyid`、`binlog4j`、`websocket`、`wechat` | 对象存储、ID、Binlog、WebSocket、微信生态 |
 

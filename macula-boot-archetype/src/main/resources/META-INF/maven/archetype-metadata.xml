@@ -88,17 +88,10 @@
                 <include>**/*</include>
             </includes>
         </fileSet>
-        <fileSet filtered="false" encoding="UTF-8">
-            <directory>__rootArtifactId__-admin/nginx/entrypoint.d</directory>
-            <includes>
-                <include>**/*</include>
-            </includes>
-        </fileSet>
         <fileSet filtered="true" encoding="UTF-8">
             <directory>__rootArtifactId__-admin/nginx</directory>
             <includes>
                 <include>nginx.conf</include>
-                <include>templates/**/*</include>
             </includes>
         </fileSet>
     </fileSets>

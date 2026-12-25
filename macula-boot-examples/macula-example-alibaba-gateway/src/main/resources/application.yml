@@ -114,7 +114,7 @@ spring:
         opaquetoken:
           client-id: b03620da-9362-4ebf-859a-35d481e756b9
           client-secret: bSPJAkJcYNTHzZukczupUe6ghqnre6BIptjW5p-yrfc
-          introspection-uri: ${OAUTH2_INTROSPECTION_URI:http://127.0.0.1:9010/oauth2/introspect}
+          introspection-uri: ${IAM_ISSUER_URI:http://127.0.0.1:9010}/oauth2/introspect
   reactor:
     context-propagation: auto
 macula:
@@ -125,6 +125,8 @@ macula:
     sign-switch: true
     force-sign: true
     protect-urls:
+      # 示例默认只通过 SM4 密文返回保护清单。
+      force-crypto: true
       crypto:
         - /consumer/api/v1/consumer/echo/*
         - /consumer/api/v1/consumer/user
@@ -134,6 +136,9 @@ macula:
     security:
       # 页面可匿名访问；/user 仍要求 OAuth Token，加密保护不替代身份认证。
       ignore-urls:
+        - /consumer/index.html
+        - /consumer/css/main.css
+        - /consumer/js/app.js
         - /consumer/hello2/**
         - /consumer/api/v1/consumer/echo/**
         - /consumer/api/v1/consumer/plain
@@ -189,7 +194,25 @@ management:
           endpoint: http://127.0.0.1:34318/v1/logs
 
 ---
-# Docker Profile 覆盖容器内 DNS 连接信息，其余沿用 local 默认配置
+# 公开的示例密钥仅用于本地联调。
+spring:
+  config:
+    activate:
+      on-profile: "(local | docker) & !dev & !stg & !pet & !prd"
+
+macula:
+  gateway:
+    jwt:
+      key-store: classpath:jwk/jose.jks
+      key-store-password: felord.cn
+
+---
+# Docker 使用单一内部监听端口，TLS 由入口代理终止。
+server:
+  ssl:
+    enabled: false
+  port: ${SERVER_PORT:5099}
+
 spring:
   config:
     activate:
@@ -199,6 +222,15 @@ spring:
       namespace: ${NACOS_NAMESPACE:MACULA5}
       username: ${NACOS_USERNAME:nacos}
       password: ${NACOS_PASSWORD:nacos}
+  cloud:
+    gateway:
+      server:
+        webflux:
+          globalcors:
+            cors-configurations:
+              '[/**]':
+                allowed-origins:
+                  - ${GATEWAY_PUBLIC_ORIGIN:https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local}
 
 ---
 # 共享环境只保留配置中心连接信息，其余配置由 Nacos Data ID 提供

@@ -64,6 +64,8 @@ import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
 import org.springframework.security.web.server.authentication.ServerAuthenticationConverter;
 import org.springframework.security.web.server.authorization.AuthorizationContext;
 import org.springframework.security.web.server.authorization.ServerAccessDeniedHandler;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatcher;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.reactive.CorsConfigurationSource;
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
@@ -101,8 +103,6 @@ public class ResourceServerConfiguration {
     public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http,
             ReactiveAuthorizationManager<AuthorizationContext> authorizationManager) {
         //@formatter:off
-        // 添加默认忽略的路径
-        ignoreUrls.addAll(SecurityConstants.DEFAULT_IGNORE_URLS);
         http.oauth2ResourceServer(oauth2 -> oauth2
             .bearerTokenConverter(serverBearerTokenAuthenticationConverter())
             .opaqueToken(opaque -> opaque.introspector(opaqueTokenIntrospector()))
@@ -112,7 +112,7 @@ public class ResourceServerConfiguration {
             .authenticationEntryPoint(authenticationEntryPoint())
         )
         .authorizeExchange(exchanges -> exchanges
-            .pathMatchers(Convert.toStrArray(ignoreUrls)).permitAll()
+            .matchers(gatewayIgnoredUrlsMatcher()).permitAll()
             .anyExchange().access(authorizationManager)
         )
         // 在认证前复用全局 CORS 配置，使允许来源也能读取认证失败响应。
@@ -121,6 +121,14 @@ public class ResourceServerConfiguration {
         .csrf(ServerHttpSecurity.CsrfSpec::disable);
         return http.build();
         //@formatter:on
+    }
+
+    /** 汇集原有 URL 授权豁免路径，供显式凭据入口和已建立会话的 BFF 入口复用。 */
+    @Bean
+    public ServerWebExchangeMatcher gatewayIgnoredUrlsMatcher() {
+        var paths = new ArrayList<>(ignoreUrls);
+        paths.addAll(SecurityConstants.DEFAULT_IGNORE_URLS);
+        return ServerWebExchangeMatchers.pathMatchers(Convert.toStrArray(paths));
     }
 
     /**

@@ -18,7 +18,7 @@ mvn -pl macula-boot-examples/macula-example-alibaba-gateway -am install -DskipTe
 mvn -f macula-boot-examples/macula-example-alibaba-gateway/pom.xml spring-boot:run
 ```
 
-local 环境可通过 `NACOS_SERVER_PORT` 覆盖 Nacos 端口，共享环境可通过 `NACOS_SERVER_ADDR` 覆盖完整地址；命名空间和认证使用 `NACOS_NAMESPACE`、`NACOS_USERNAME`、`NACOS_PASSWORD`。IDE 与 Docker 统一监听 HTTP `5099` 和 HTTPS `5443`；HTTP 端口可通过 `SERVER_HTTP_PORT` 覆盖。Compose 映射和健康检查使用相同的 `5099` 端口。
+local 环境可通过 `NACOS_SERVER_PORT` 覆盖 Nacos 端口，共享环境可通过 `NACOS_SERVER_ADDR` 覆盖完整地址；命名空间和认证使用 `NACOS_NAMESPACE`、`NACOS_USERNAME`、`NACOS_PASSWORD`。IDE 保留 HTTPS 5443 和 HTTP 5099；Docker 由 Kiri 或可信反向代理提供 HTTPS，容器只监听 5099。
 
 local/docker 默认使用本地示例凭据 `nacos/nacos`，与 examples Docker 的 `mysql-init` 用户初始化一致。`NACOS_USERNAME`、`NACOS_PASSWORD` 只覆盖客户端凭据，不会自动创建用户或修改已有密码。若使用已有数据卷，请先执行 Docker README 中的用户初始化步骤；修改后需重启应用。
 
@@ -40,20 +40,20 @@ local 配置中的 `echo/*` 和 `user` 已启用强制加密，原缺少加密�
 
 ## 跨域配置
 
-local 配置的 `spring.cloud.gateway.server.webflux.globalcors` 仅允许 HTTP `http://127.0.0.1:5099`、`http://localhost:5099` 与 HTTPS `https://localhost:5443`、`https://127.0.0.1:5443`。页面由网关同源提供，无需额外开放来源；使用独立前端或修改监听端口时，显式加入对应 Origin。生产部署应替换为真实可信前端来源。
+IDE 保留原回环地址。Docker 通过同源 HTTPS 访问页面和 API，用 `GATEWAY_PUBLIC_ORIGIN` 配置精确的公开 Origin。
 
 示例使用显式 Bearer Header，`allow-credentials` 为 `false`。允许方法和请求头暂保留通配规则以兼容演示；生产应按需收窄，并包含实际使用的 Authorization、Content-Type 和签名请求头。Security 在认证前处理跨域，允许来源可读取认证失败响应；保护配置端点对跨域拒绝和预检提前结束。若新增 Cookie/Session 认证，应另行评估 CSRF 防护。
 
 ## 浏览器加解密示例
 
-启动依赖后打开 **http://127.0.0.1:5099/crypto-demo/index.html**，也可通过 HTTPS `https://localhost:5443/crypto-demo/index.html` 访问（本地示例证书需要浏览器信任）。页面、Axios 和加密库全部由 Gateway 同源提供，不需要 npm 安装、前端构建或运行时 CDN。
+IDE 打开 `http://127.0.0.1:5099/crypto-demo/index.html`。Docker 打开 **https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/crypto-demo/index.html**。页面、Axios 和加密库全部由 Gateway 同源提供，不需要 npm 安装、前端构建或运行时 CDN。
 
 ### 运行条件
 
 - 启动 Nacos、Redis、`macula-example-alibaba-provider1`、`macula-example-alibaba-consumer` 和当前 Gateway，使用 local 配置。
 - GET echo 和普通 plain 已在网关认证白名单中；POST user 保留现有认证规则，需要准备有效 OAuth Bearer Token 及可用的 introspection 服务。页面不会替代登录流程。
-- 使用现代浏览器和 localhost/HTTPS，必须支持 `crypto.getRandomValues`。Token 只保留在页面内存，不写 localStorage/sessionStorage，不在请求预览中完整回显。
-- 公钥由现有 `GET /gateway/protect/key` 提供，保护清单由 `GET /gateway/protect/urls` 提供。重启 Gateway 后点击“重新加载”取得新公钥。
+- 使用现代浏览器和 HTTPS，必须支持 `crypto.getRandomValues`。Token 只保留在页面内存，不写 localStorage/sessionStorage，不在请求预览中完整回显。
+- 页面从 `GET /gateway/protect/key` 获取 SM2 公钥，随后携带封装后的 SM4 密钥请求 `GET /gateway/protect/urls`。Gateway 返回密文，页面解密后展示加密与签名规则。重启 Gateway 后可以点击“重新加载”更新公钥和清单。
 
 ### 保护配置
 
@@ -67,6 +67,7 @@ macula:
     sign-switch: true
     force-sign: true
     protect-urls:
+      force-crypto: true
       crypto:
         - /consumer/api/v1/consumer/echo/*
         - /consumer/api/v1/consumer/user
@@ -133,18 +134,23 @@ console.log(userResult.data.userName); // 已还原的对象
 
 此封装通过响应拦截器直接返回后端统一 `Result`，因此调用方读取 `result.data`，无需 `response.json()`，也无需再取一层 Axios `response.data`。HTTP 错误、超时、取消保留 `AxiosError`；业务失败（包括 HTTP 200）统一 reject，可由现有业务 `try/catch` 处理。
 
+示例 local 配置开启 `macula.gateway.protect-urls.force-crypto`，缺少加密头时返回缺少密钥的业务错误。业务接口是否强制加密由上一级 `macula.gateway.force-crypto` 控制。需要兼容旧客户端时，可以在对应 Gateway 配置里把清单开关设为 `false`。新版 Demo 仍会带加密头获取密文。跨域时需在 Gateway 的 CORS 策略中允许 `sm4-key` 和 `sym-alg`。
+
 拦截流程：
 
-1. 首次同源业务请求合并加载公钥和保护清单；独立的 Axios 元数据实例避免递归拦截。可调用 `await request.loadCryptoMetadata(true)` 刷新配置。
-2. 按原始完整路径匹配 `protectUrls.crypto`。未匹配 crypto/sign、跨源及元数据请求保持普通 Axios 行为，不附加 Token 或加密材料；加载失败拒绝请求，不退回明文。
-3. 请求拦截器在 Axios 默认序列化前处理普通 `params/data`，每次生成独立 SM4 密钥。密钥保存在以 Axios config 为键的 WeakMap 中，不挂在可序列化 config、请求参数或调试输出里。显式 Authorization 优先，否则读取 `getToken()`。
+1. 首次同源业务请求合并初始化。独立的 Axios 元数据实例先读取当前标签页缓存的 SM2 公钥，缓存无效时向 Gateway 获取，再用 `sm4-key` 和 `sym-alg: SM4` 请求清单，解密并缓存规则。可调用 `await request.loadCryptoMetadata(true)` 刷新。清单加密异常时自动重新取公钥并重试一次。业务响应解密异常时刷新公钥和清单，但不会重发业务请求。
+2. 按原始完整路径本地匹配 `protectUrls.crypto` 和 `protectUrls.sign`。未匹配的业务路径和跨源请求保持普通 Axios 行为。清单加载或解密失败时，阻止依赖清单的业务请求。
+3. 请求拦截器在 Axios 默认序列化前处理普通 `params/data`。同源标签页通过 `sessionStorage` 缓存 SM2 公钥、SM4 密钥、封装值和到期时间，刷新页面仍可沿用。首次生成起 5 分钟到期或发现 Gateway 公钥变化后换新。已发出的请求通过 WeakMap 保留原密钥解密响应。诊断面板隐藏 `sm4-key`。显式 Authorization 优先，否则读取 `getToken()`。
 4. GET/DELETE 将普通 Query 转成 `data` 密文；POST/PUT/PATCH 将 JSON 包装为 `{data:密文}`；命中签名清单时先固定最终 JSON 文本并签名，再直接发送该文本，避免后续 transformRequest 改变 Body。使用 Axios 官方 fetch adapter，并明确禁止加密请求重定向；不会自动重试。
 5. 响应拦截器解密成功响应的 `data`，对象／数组 JSON 还原为对象／数组，其余保留字符串。现有协议没有原始类型标记，恰好为对象／数组 JSON 的业务字符串也会被解析。
-6. 请求成功或失败后释放该请求的密钥上下文，并发请求互不串线。可用 Axios 的 `signal` 取消业务请求；共享元数据加载不随单个请求取消。
+6. 请求成功或失败后释放该请求的密钥上下文，并发请求互不串线。异步准备期间如果保护配置刷新，尚未发送的请求会结束，可由调用方重新发起。可用 Axios 的 `signal` 取消业务请求；共享元数据加载不随单个请求取消。
 
 保护接口仅支持 JSON 响应；FormData、文件上传／下载、流、GET Body 和混合 POST Query 明确拒绝。清单支持 Ant 的 `*`、`**`、`?` 和简单 `{变量}`，不支持带正则的 `{变量:正则}`。业务不要预包装 `data` 或主动添加加密头；Query 凭据请改为 Authorization。
 
 演示面板通过可选 `onTrace` 回调展示过程，业务默认无需配置。回调不暴露 SM4 明文密钥，Authorization 脱敏；诊断回调失败不影响业务。生产业务不要开启明文面板。业务字段校验和结果核对仍在 `demo.js`。
+
+
+Demo 沿用 SM4/ECB。会话内复用密钥时，相同明文块会产生相同密文块。密钥在当前标签页的 `sessionStorage` 中短时保留，同源脚本可读取，存储不可用时仅在当前页面内复用。每次签名继续生成独立 nonce。
 
 ### GET：明文路径变量 + 加密 Query
 
@@ -179,7 +185,7 @@ console.log(userResult.data.userName); // 已还原的对象
 普通接口可以单独用 curl 验证（直连 consumer 为 `http://localhost:5010/api/v1/consumer/plain`）：
 
 ```bash
-curl --get 'http://localhost:5099/consumer/api/v1/consumer/plain' --data-urlencode 'str=A&B+中文'
+curl --get 'https://macula-example-alibaba-gateway.macula-boot-examples.kiri.local/consumer/api/v1/consumer/plain' --data-urlencode 'str=A&B+中文'
 ```
 
 统一 Result 的 `data` 应为 `Plain A&B+中文`。普通接口只依赖 Gateway 和 Consumer，不调用 provider；Query 使用标准 URL 编码，不受加密 Query 的 `&`、`+` 限制。它仅用于对照演示，不加入 crypto/sign 清单。页面先读取保护清单，若远程配置把 plain 覆盖到保护规则中，会提示配置错误。

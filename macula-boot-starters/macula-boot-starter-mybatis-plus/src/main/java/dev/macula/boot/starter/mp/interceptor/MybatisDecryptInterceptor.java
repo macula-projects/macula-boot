@@ -37,6 +37,7 @@ import java.sql.Statement;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 
@@ -69,7 +70,7 @@ public class MybatisDecryptInterceptor implements Interceptor {
     /**
      * 解密对象
      *
-     * @param sourceObject 待加密对象
+     * @param sourceObject 待解密的查询结果
      */
     private void decryptHandler(Object sourceObject) {
         if (ObjectUtil.isNull(sourceObject)) {
@@ -80,12 +81,9 @@ public class MybatisDecryptInterceptor implements Interceptor {
             return;
         }
         if (sourceObject instanceof List<?> sourceList) {
-            if (CollectionUtil.isEmpty(sourceList)) {
-                return;
-            }
-            // 判断第一个元素是否含有注解。如果没有直接返回，提高效率
-            Object firstItem = sourceList.get(0);
-            if (CollectionUtil.isEmpty(encryptorManager.getFieldCache(firstItem.getClass()))) {
+            // 可空列的查询结果可能以 null 开头，从首个非空元素判断是否需要解密。
+            Object firstItem = sourceList.stream().filter(Objects::nonNull).findFirst().orElse(null);
+            if (firstItem == null || CollectionUtil.isEmpty(encryptorManager.getFieldCache(firstItem.getClass()))) {
                 return;
             }
             sourceList.forEach(this::decryptHandler);

@@ -1,1 +1,3 @@
 dev.macula.boot.starter.cloud.alibaba.config.NacosDelayRegistrationAutoConfiguration
+dev.macula.boot.starter.cloud.alibaba.config.SentinelMvcBlockAutoConfiguration
+dev.macula.boot.starter.cloud.alibaba.config.SentinelResourceProofAutoConfiguration

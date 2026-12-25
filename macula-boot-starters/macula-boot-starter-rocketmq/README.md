@@ -258,6 +258,24 @@ public class ExtRocketMQTemplate extends RocketMQTemplate {
 </dependencies>
 ```
 
+## Sentinel
+
+需要保护消费时，由应用同时引入 Alibaba Starter 并显式设置 `spring.cloud.sentinel.enabled=true`。通用 RocketMQ Starter 保持独立。在监听器中注入 `ObjectProvider<SentinelRocketMqAdapter> adapters`，按固定消费组和主题保护单次业务处理。
+
+```java
+@Override
+public void onMessage(Order message) {
+    var adapter = adapters.getIfAvailable();
+    if (adapter == null) {
+        orders.handle(message);
+        return;
+    }
+    adapter.consume("inventory", "orders", () -> orders.handle(message));
+}
+```
+
+资源名为 `inventory:orders`。不能把消息 ID 或消息体用作资源名。拒绝或处理失败时异常向上传播，由原监听容器决定重试和顺序消息挂起。不要捕获后返回成功。此入口不替换容器、生产者或事务监听器。
+
 ## 版权说明
 
 - rocketmq：https://github.com/apache/rocketmq/blob/develop/LICENSE

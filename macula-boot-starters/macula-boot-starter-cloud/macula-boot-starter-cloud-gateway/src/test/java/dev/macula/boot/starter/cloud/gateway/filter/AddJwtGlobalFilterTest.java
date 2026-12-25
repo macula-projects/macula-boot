@@ -86,6 +86,7 @@ class AddJwtGlobalFilterTest {
         assertThat(calls).hasValue(1);
     }
 
+    /** 内部 JWT 从网关取得明确配置的签发者，保留已验证的 API Key 身份。 */
     @Test
     @SuppressWarnings("unchecked")
     void apiKeyUsesVerifiedClaimsAndCleansQueryOnce() {
@@ -97,6 +98,7 @@ class AddJwtGlobalFilterTest {
             org.springframework.security.oauth2.jwt.JwtEncoderParameters parameters = invocation.getArgument(0);
             assertThat(parameters.getClaims().getClaims()).containsEntry("tenantId", 12L)
                 .containsEntry("authType", "apikey").containsEntry("applicationId", "42");
+            assertThat(parameters.getClaims().getIssuer()).hasToString("https://test.invalid");
             return Jwt.withTokenValue("signed-key-jwt").header("alg", "RS256")
                 .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).subject("app").build();
         });

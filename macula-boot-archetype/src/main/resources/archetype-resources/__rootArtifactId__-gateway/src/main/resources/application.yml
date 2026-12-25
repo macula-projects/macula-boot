@@ -56,7 +56,7 @@ spring:
         opaquetoken:
           client-id: e4da4a32-592b-46f0-ae1d-784310e88423
           client-secret: secret
-          introspection-uri: ${symbol_dollar}{OAUTH2_INTROSPECTION_URI:http://127.0.0.1:9010/oauth2/introspect}
+          introspection-uri: ${symbol_dollar}{IAM_ISSUER_URI:http://127.0.0.1:9010}/oauth2/introspect
   redis: # 网关自己的redis配置
     database: 0
     host: ${symbol_dollar}{REDIS_HOST:127.0.0.1}
@@ -113,6 +113,29 @@ management:
       export:
         otlp:
           endpoint: http://127.0.0.1:24318/v1/logs
+
+---
+# 公开的示例密钥仅用于本地联调。
+spring:
+  config:
+    activate:
+      on-profile: "(local | docker) & !dev & !stg & !pet & !prd"
+
+macula:
+  gateway:
+    bff:
+      enabled: ${symbol_dollar}{ADMIN_BFF_ENABLED:false}
+      origin: ${symbol_dollar}{ADMIN_BFF_ORIGIN:}
+      oauth:
+        client-id: ${symbol_dollar}{ADMIN_BFF_CLIENT_ID:}
+        client-secret: ${symbol_dollar}{ADMIN_BFF_CLIENT_SECRET:}
+        scopes: profile
+        authorization-uri: ${symbol_dollar}{IAM_ISSUER_URI:http://127.0.0.1:9010}/oauth2/authorize
+        token-uri: ${symbol_dollar}{IAM_ISSUER_URI:http://127.0.0.1:9010}/oauth2/token
+        logout-uri: ${symbol_dollar}{IAM_ISSUER_URI:http://127.0.0.1:9010}/logout
+    jwt:
+      key-store: classpath:jwk/jose.jks
+      key-store-password: felord.cn
 
 ---
 # Docker Profile 覆盖容器内 DNS 连接信息，其余沿用 local 默认配置

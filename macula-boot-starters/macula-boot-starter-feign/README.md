@@ -200,27 +200,33 @@ public class OpenFeignErrorDecoder implements ErrorDecoder {
 }
 ```
 
-### @FeignClient说明
+### 固定站点的第三方 Feign 接口
 
-{{% alert title="提示" color="primary" %}}
-
-@FeignClient是支持远程访问微服务体系内的服务以及第三方服务的。
-
-{{% /alert %}}
+每个厂商域名单独定义 `@FeignClient`，在应用配置上用 `@EnableFeignClients(clients = StockApi.class)` 显式注册。普通业务直接注入接口。`ExternalFeignConfiguration` 仅放在对应的 Feign 子上下文里，不要注册为全局配置。
 
 ```java
-// 访问第三方服务，直接给URL
-@FeignClient(url = "${macula.cloud.endpoint}", contextId = "systemFeignClient", configuration = FeignClientConfiguration.class)
-public interface SystemFeignClient {
+@FeignClient(name = "external-stock", contextId = "stockApi",
+    url = "https://supplier.example", configuration = ExternalFeignConfiguration.class)
+public interface StockApi {
 
-    @GetMapping("/system/api/v1/users/{username}/loginUserinfo")
-    UserLoginVO getUserInfoWithoutRoles(@PathVariable String username,
-        @RequestParam(value = GlobalConstants.TOKEN_ID_NAME, required = false) String tokenId);
-
-    @GetMapping("/system/api/v1/menus/routes")
-    List<RouteVO> listRoutes();
+    @ExternalOperation("stock.read")
+    @GetMapping("/v1/stock")
+    String read(@RequestHeader("Authorization") String vendorBearer,
+                @RequestParam("sku") String sku);
 }
+```
 
+使用 `dev.macula.boot.starter.feign.config.ExternalFeignConfiguration` 和 `dev.macula.boot.starter.feign.external.ExternalOperation`。操作名使用固定的点分标识，不能包含实参。专用客户端禁用父级请求拦截器、原始报文日志、自动重试和重定向。调用者须显式传入厂商认证头。目标域名使用固定 HTTPS 地址，不允许 URI 参数或动态请求头集合。内部调用继续使用原来的服务名、JWT 和灰度配置。
+
+默认连接和读取超时分别为 5000 和 8000 毫秒。按方法设置 `connectMillis`、`readMillis`、`deadlineMillis` 和 `maxBytes`。后两项默认为零，分别表示不另设总时限和成功响应大小上限。失败仅返回 `ExternalFeignException` 的分类或 `ExternalFeignException.Status` 的 HTTP 状态。默认不返回厂商正文。应用可提供 `ExternalFeignException.Diagnostics` 提取白名单内的数值错误码和权限，禁止传回原文或凭据。
+
+请求体支持原始字符串、字节数组、Map 表单和 JSON。DTO 与集合仅按 JSON 编码，避免调试日志输出字段值。错误正文超出读取上限时舍弃诊断信息，保留 HTTP 状态。
+
+可选的 `ExternalFeignConfiguration.Protection` 原签名只接收固定操作名和执行回调，覆盖编码、网络传输及解码。默认重载在固定目标与接口声明一致时额外传入方法身份，其他情况传入 null，既有实现和 Lambda 继续走原签名。请求参数与实际地址不会交给策略。未接入治理时仍使用同样的客户端隔离。
+
+### 使用服务发现的内部接口
+
+```java
 // 访问注册中心名叫macula-cloud-system的微服务
 @FeignClient(value = "macula-cloud-system", contextId = "userFeignClient", fallbackFactory = AbstractUserFeignFallbackFactory.class)
 public interface UserFeignClient {

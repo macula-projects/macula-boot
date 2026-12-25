@@ -18,6 +18,8 @@ package dev.macula.boot.starter.cloud.gateway.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -33,7 +35,9 @@ class GatewayPropertiesTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
         .withUserConfiguration(PropertiesConfiguration.class)
-        .withPropertyValues("macula.gateway.crypto-switch=false", "macula.gateway.sign-switch=true", "macula.gateway.force-crypto=true", "macula.gateway.trace-id-response-header-enabled=false", "macula.gateway.protect-urls.crypto[0]=/api/crypto/**", "macula.gateway.protect-urls.crypto[1]=/api/encrypt/**", "macula.gateway.protect-urls.sign[0]=/api/sign/**", "macula.gateway.gray.enabled=true");
+        .withPropertyValues("macula.gateway.crypto-switch=false", "macula.gateway.sign-switch=true", "macula.gateway.force-crypto=true", "macula.gateway.trace-id-response-header-enabled=false", "macula.gateway.protect-urls.crypto[0]=/api/crypto/**", "macula.gateway.protect-urls.crypto[1]=/api/encrypt/**", "macula.gateway.protect-urls.sign[0]=/api/sign/**", "macula.gateway.gray.enabled=true",
+            "macula.gateway.protect-urls.sensitive.mobile[0]=/api/mobile/**",
+            "macula.gateway.protect-urls.sensitive.realname[0]=/api/realname/*");
 
     /** 默认值与已有部署及请求体限制约定一致。 */
     @Test
@@ -45,8 +49,10 @@ class GatewayPropertiesTest {
         assertThat(properties.isForceCrypto()).isFalse();
         assertThat(properties.isForceSign()).isTrue();
         assertThat(properties.isTraceIdResponseHeaderEnabled()).isTrue();
+        assertThat(properties.getProtectUrls().isForceCrypto()).isFalse();
         assertThat(properties.getProtectUrls().getCrypto()).isEmpty();
         assertThat(properties.getProtectUrls().getSign()).isEmpty();
+        assertThat(properties.getProtectUrls().getSensitive()).isEmpty();
         assertThat(properties.getGray().isEnabled()).isFalse();
         assertThat(properties.getRmOpaqueTokenEndpoint()).isEqualTo("/gateway/rm/opaqueToken");
     }
@@ -63,8 +69,22 @@ class GatewayPropertiesTest {
             assertThat(properties.isTraceIdResponseHeaderEnabled()).isFalse();
             assertThat(properties.getProtectUrls().getCrypto()).containsExactly("/api/crypto/**", "/api/encrypt/**");
             assertThat(properties.getProtectUrls().getSign()).containsExactly("/api/sign/**");
+            assertThat(properties.getProtectUrls().getSensitive())
+                .containsEntry("mobile", List.of("/api/mobile/**"))
+                .containsEntry("realname", List.of("/api/realname/*"));
             assertThat(properties.getGray().isEnabled()).isTrue();
         });
+    }
+
+    /** 清单加密开关独立于业务接口的同名开关绑定。 */
+    @Test
+    void bindsProtectUrlsForceCryptoIndependently() {
+        contextRunner.withPropertyValues("macula.gateway.force-crypto=false",
+            "macula.gateway.protect-urls.force-crypto=true").run(context -> {
+                var properties = context.getBean(GatewayProperties.class);
+                assertThat(properties.isForceCrypto()).isFalse();
+                assertThat(properties.getProtectUrls().isForceCrypto()).isTrue();
+            });
     }
 
     /** 密码属性不进入自动生成的配置字符串，大小边界在绑定时失败。 */

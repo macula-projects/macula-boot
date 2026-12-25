@@ -1,3 +1,4 @@
+const gateway = new URL(window.location.origin);
 const stompClient = new StompJs.Client({
     onConnect: function (frame) {
         setConnected(true);
@@ -58,7 +59,10 @@ function setConnected(connected) {
 function connect() {
     let token = $("#token").val()
     if (token !== undefined && token.length > 0) {
-        stompClient.brokerURL = 'ws://localhost:5099/websocket/websocket?access_token=' + token
+        const broker = new URL('/websocket/websocket', gateway);
+        broker.protocol = gateway.protocol === 'https:' ? 'wss:' : 'ws:';
+        broker.searchParams.set('access_token', token);
+        stompClient.brokerURL = broker.href;
         stompClient.activate();
     } else {
         alert("Please input access token!")
@@ -84,7 +88,7 @@ function sendName() {
 }
 
 function sendName2() {
-    $.post("http://localhost:5099/consumer/hello2/" + groupId, {
+    $.post(new URL("/consumer/hello2/" + groupId, gateway).href, {
         name: $("#name").val()
     });
 }
