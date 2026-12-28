@@ -62,7 +62,6 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     static final String SECURE_PATH = "/consumer/api/v1/consumer/secure";
     static final String ROLE = "BFF_DEMO";
     static final String CHALLENGE = "c".repeat(43);
-    static final String MFA_CODE = "123456";
     static final String CLIENT = "bff-demo";
     static final String USER = "spa-fixture-user";
     static final String UNAVAILABLE_TOKEN = "fixture-introspection-unavailable";
@@ -99,7 +98,6 @@ final class BffTestAuthorizationServer implements AutoCloseable {
         tokenServer.start();
         server.createContext("/oauth2/introspect", this::introspect);
         server.createContext("/oauth2/mfa/gateway/check", this::challenge);
-        server.createContext("/oauth2/mfa/gateway/verify", this::verify);
         server.createContext(USER_PATH, this::user);
         server.createContext(ORDER_PATH, this::user);
         server.createContext(PLAIN_PATH, this::user);
@@ -267,19 +265,14 @@ final class BffTestAuthorizationServer implements AutoCloseable {
     /** 发出由当前有效 OAuth 凭据绑定的 MFA 挑战。 */
     private void challenge(HttpExchange exchange) throws IOException {
         var form = requestForm(exchange);
-        if (tokens.containsKey(form.getOrDefault("token", ""))) {
-            send(exchange, 200, Map.of("status", "MFA_REQUIRED", "challengeId", CHALLENGE,
-                    "expiresIn", 60, "factors", List.of("TOTP")));
-        } else {
+        if (!tokens.containsKey(form.getOrDefault("token", ""))) {
             send(exchange, 200, Map.of("status", "TOKEN_INVALID"));
-        }
-    }
-
-    /** 验证测试挑战并发布短期证明。 */
-    private void verify(HttpExchange exchange) throws IOException {
-        var form = requestForm(exchange);
-        if (tokens.containsKey(form.getOrDefault("token", "")) && CHALLENGE.equals(form.get("mfa_token"))
-                && MFA_CODE.equals(form.get("code")) && "TOTP".equals(form.get("factor"))) {
+        } else if (!form.containsKey("mfa_token") && form.containsKey("business_context")) {
+            send(exchange, 200, Map.of("status", "MFA_REQUIRED", "challengeId", CHALLENGE,
+                    "expiresIn", 60, "factors", List.of("TOTP"),
+                    "verification_uri", origin() + "/business-mfa/handoff#" + "p".repeat(43)));
+        } else if (CHALLENGE.equals(form.get("mfa_token")) && !form.containsKey("business_context")
+                && !form.containsKey("code") && !form.containsKey("factor")) {
             send(exchange, 200, Map.of("status", "SATISFIED", "proofExpiresAt", Instant.now().plusSeconds(30).toString()));
         } else {
             send(exchange, 200, Map.of("status", "MFA_FAILED"));
@@ -298,7 +291,7 @@ final class BffTestAuthorizationServer implements AutoCloseable {
                 }
                 send(exchange, 200, Map.of("user", claims.getSubject(), "tenantId", claims.getLongClaim("tenantId"),
                         "cookieForwarded", exchange.getRequestHeaders().containsKey("Cookie"),
-                        "proofForwarded", exchange.getRequestHeaders().containsKey("X-Macula-Mfa-Code"),
+                        "proofForwarded", exchange.getRequestHeaders().containsKey("X-Macula-Mfa-Token"),
                         "clientIp", exchange.getRequestHeaders().getOrDefault("X-Forwarded-For", List.of()),
                         "forwardedHost", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Host", List.of()),
                         "forwardedProto", exchange.getRequestHeaders().getOrDefault("X-Forwarded-Proto", List.of()),

@@ -56,6 +56,13 @@ Boot，前缀 `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starte
 
 两仓 `.sdlc/iam-hosted-verification-closure/` 的 intent.md、spec.md、plan.md、review-findings.md、verification.md 为本任务记录。Boot 文档引用 Cloud 权威设计并保留用户批准证据，不独立扩大范围。
 
+### 实施中核对的文件差异
+
+- 在 Cloud 的 `service/login/impl/DefaultIamSecurityCoordinator.java` 对第三方 Code 登录跳过普通改密会话写入。只有领取页面票据的会话能够获得本次改密主体，普通网页登录保持原行为。
+- 在 Cloud 的 `static/iam/human-verification.js` 按受限表单选择同源业务人机接口。业务页复用 `static/iam/mfa.js` 和原有 `static/iam/mfa-handoff.js`，无需新增 `business-mfa.js`。现有 `templates/external-login-handoff.html` 已支持统一提示，仅在 `direct-login-complete.html` 增加改密完成提示。
+- Cloud 的 `service/mfa/impl/HostedBusinessMfaIT.java` 与包内 Store 同包，替代计划的 `service/mfa/HostedBusinessMfaIT.java`，避免为测试扩大 Store 可见性。实际并发和回滚检查由该测试与 `authentication/mfa/StepUpServiceTest.java` 分担。
+- 两仓对外契约、配置与数据库表均按已确认范围实施。额外的 H2 与 HTTP 回环检查使用仓库外临时程序，未增加项目依赖。
+
 ## Order of work
 1. 在 Cloud 的 `codex/iam-hosted-verification-closure` 保持当前隔离；计划批准后，从 Boot 干净的本地 main 创建同名分支，登记同一跨仓计划。使用现有 Java 17、Spring Security、Thymeleaf、Redis Lua/CAS、JUnit/Mockito，不新增库或修改依赖版本。
 2. Boot 只保留首次 check 和单挑战编号 带 mfa_token 的 check。首次 MFA_REQUIRED 必须带 verification_uri，缺失或非法时阻断。MFA_PENDING 返回 403，只有有效 SATISFIED 才准许补验重试通过。拒绝 factor/code 头和重复头，所有下游剥离补验头。删除 verify 客户端和旧控制路径豁免。
@@ -83,3 +90,11 @@ Boot，前缀 `macula-boot-starters/macula-boot-starter-cloud/macula-boot-starte
 - R5/R6：ExternalLoginContinuationIT、IamPasswordChangeTemplateTest、MfaChallengeControllerTest 验证初始及绑定/MFA 后密码过期、受限主体、改密后旧事务不可换票、新事务可登录，普通绑定/MFA/同意不回归。
 - R7：DemoServerTest、hosted-login.test.mjs、hosted-mfa.test.mjs 验证 Mock 合约和取消/恢复行为；核对文档链接和时序图，扫描两仓无旧调用。StepUpSecurityTest 断言旧受管验码与直连端点无处理器，SentinelBlockResponseIT 在新入口验证限流。BffGatewayIT 验证会话重试与下游剥离。Android/iOS 构建和小程序真机分开记录；缺少宿主/设备时明确列出未验证项。
 - 先运行两仓上述目标测试；Cloud 使用 -Plocal，外部依赖测试只在隔离环境执行。随后运行受影响 IAM/Gateway 模块测试及必要构建、变更 Java 的 Checkstyle。既有要求的跨模块回归按实际改动范围执行，不把编译成功、跳过或 Mock 当作真实联调通过。
+
+## 实施自检记录（2026-12-28，待用户确认实现范围）
+
+- Boot 的 SensitiveMfaIamClientTest 和 SensitiveMfaGlobalFilterTest 共 10 项通过，BffGatewayIT 2 项通过。使用原版本安装到本机 Maven 缓存，未部署。
+- Cloud 以 local profile 运行 IAM 与 Gateway 模块测试及选定 IT，分别为 1,045 项通过、1 项跳过和 18 项通过、1 项跳过。SysUserDetailsSerializationTest 的迁移基线用例缺少迁移前 classes。HostedBusinessMfaGatewayIT 需要 MACULA_BFF_REDIS_PORT，单独指定隔离 Redis 后 1 项通过，IAM 与业务服务为回环桩。收尾时补充 CSRF 领取不读取及不覆盖已有 IAM 登录的断言，最终 14 个 IAM 目标测试类共 125 项通过。各次执行覆盖有交集。
+- 独立回环验证使用实际 Boot SensitiveMfaIamClient，经本机 HTTP 适配到 IAM MockMvc 的 Basic 认证、控制器、请求适配器和业务服务，调用托管控制器完成领取和邮件补验，经历 MFA_REQUIRED、MFA_PENDING、SATISFIED，重复领取得到相同回执。使用隔离 Redis、H2 事务与模拟证据写入失败检查回滚。原账号、OAuth 授权数据、策略和消息供应商使用测试替身，尚未在部署环境验证完整链路及真实 MySQL 持久化。
+- Java Demo 9 项与 Node Demo 5 项通过，Android Debug 和 iOS 模拟器构建通过。未验证真机、实际第三方取码与回跳、小程序宿主和外部人机或消息供应商。没有执行全仓其他服务回归、推送或部署。
+- 变更 Java 的 Checkstyle、页面 JavaScript 语法、文档相对链接及锚点、SVG 解析和两仓差异空白检查通过。旧业务直连端点和独立 verify 调用已移除，旧因素和验证码头只用于拒绝及剥离。

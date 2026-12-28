@@ -17,6 +17,7 @@
 package dev.macula.boot.starter.cloud.gateway.mfa;
 
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -25,7 +26,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -61,10 +61,8 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
     static final String CODE_HEADER = "X-Macula-Mfa-Code";
     private static final List<String> PROOF_HEADERS = List.of(TOKEN_HEADER, FACTOR_HEADER, CODE_HEADER);
     private static final int FILTER_ORDER = -4;
-    private static final Set<String> CONTROL_PATHS = Set.of(
-            SensitiveMfaIamClient.CHECK_PATH, SensitiveMfaIamClient.VERIFY_PATH, "/oauth2/mfa/challenges/send",
-            "/oauth2/mfa/challenges/human/requirements", "/oauth2/mfa/challenges/human/create",
-            "/oauth2/mfa/challenges/human/verify");
+    private static final String HANDLE_PATTERN = "[A-Za-z0-9_-]{43}";
+    private static final String HANDOFF_PATH = "/business-mfa/handoff";
     private final SensitiveUrlMatcher matcher;
     private final GatewayProperties properties;
     private final SensitiveMfaIamClient iam;
@@ -95,7 +93,7 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
         }
         var request = exchange.getRequest();
         String path = canonicalPath(request.getURI().getRawPath());
-        if (CONTROL_PATHS.contains(path)) {
+        if (SensitiveMfaIamClient.CHECK_PATH.equals(path)) {
             return chain.filter(clean);
         }
         var scenes = matcher.match(path, rules);
@@ -109,12 +107,9 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
         var entry = scenes.entrySet().iterator().next();
         var headers = request.getHeaders();
         var token = headers.getFirst(TOKEN_HEADER);
-        var factor = headers.getFirst(FACTOR_HEADER);
-        var code = headers.getFirst(CODE_HEADER);
-        boolean retry = PROOF_HEADERS.stream().anyMatch(headers::containsHeader);
-        if (retry && (PROOF_HEADERS.stream().anyMatch(name -> headers.getOrEmpty(name).size() != 1)
-                || token == null || !token.matches("[A-Za-z0-9_-]{43}") || factor == null
-                || !factor.matches("(?i)SMS|EMAIL|TOTP") || code == null || !code.matches("[0-9]{4,12}"))) {
+        if (headers.containsHeader(FACTOR_HEADER) || headers.containsHeader(CODE_HEADER)
+                || (headers.containsHeader(TOKEN_HEADER) && (headers.getOrEmpty(TOKEN_HEADER).size() != 1
+                        || token == null || !token.matches(HANDLE_PATTERN)))) {
             return write(exchange, HttpStatus.BAD_REQUEST, "MFA_FAILED");
         }
         var source = source(exchange, rules, entry, path);
@@ -122,7 +117,7 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
                 .filter(principal -> principal instanceof AbstractOAuth2TokenAuthenticationToken<?> authentication
                         && authentication.isAuthenticated())
                 .map(principal -> ((AbstractOAuth2TokenAuthenticationToken<?>) principal).getToken().getTokenValue())
-                .flatMap(bearer -> decide(bearer, source, token, factor, code))
+                .flatMap(bearer -> decide(bearer, source, token))
                 .map(Optional::of).defaultIfEmpty(Optional.empty())
                 .flatMap(result -> result.isEmpty()
                         ? write(exchange, HttpStatus.UNAUTHORIZED, "MFA_USER_REQUIRED")
@@ -173,16 +168,20 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
      * 复用认证链提供的 Token 作为证明归属，缓存命中直接使用已验证的 MFA 结果。
      */
     private Mono<SensitiveMfaIamClient.Decision> decide(String bearer, SensitiveMfaIamClient.Source source,
-            String token, String factor, String code) {
+            String token) {
         String key = digest(json.writeValueAsString(List.of(digest(bearer), source.scene(), source.rulesDigest(),
                 source.method(), source.path(), source.ip(), source.userAgent())));
         return Mono.defer(() -> {
             if (token != null) {
-                return iam.verify(bearer, source, token, factor, code).flatMap(result -> {
-                    if (!"SATISFIED".equals(result.status()) || result.proofExpiresAt() == null) {
+                // 重试不走已缓存的证明，必须由 IAM 确认本次挑战已完成。
+                return iam.check(bearer, source, token).flatMap(result -> {
+                    if ("MFA_NOT_REQUIRED".equals(result.status()) || "MFA_REQUIRED".equals(result.status())) {
+                        return Mono.just(status("MFA_FAILED"));
+                    }
+                    if (!"SATISFIED".equals(result.status())) {
                         return Mono.just(result);
                     }
-                    if (!result.proofExpiresAt().isAfter(Instant.now())) {
+                    if (result.proofExpiresAt() == null || !result.proofExpiresAt().isAfter(Instant.now())) {
                         return Mono.just(status("MFA_TOKEN_EXPIRED"));
                     }
                     return cache.remember(key, result.proofExpiresAt()).thenReturn(result);
@@ -192,7 +191,7 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
                 .map(deadline -> {
                     log.debug("敏感场景证明缓存放行 scene={}", source.scene());
                     return status("SATISFIED");
-                }).switchIfEmpty(Mono.defer(() -> iam.check(bearer, source)));
+                }).switchIfEmpty(Mono.defer(() -> iam.check(bearer, source, null)));
         }).onErrorReturn(status("MFA_IAM_UNAVAILABLE")).defaultIfEmpty(status("MFA_IAM_UNAVAILABLE"));
     }
 
@@ -200,7 +199,7 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
      * 只在服务端保存固定字符串的准入状态。
      */
     private SensitiveMfaIamClient.Decision status(String status) {
-        return new SensitiveMfaIamClient.Decision(status, null, null, null, null);
+        return new SensitiveMfaIamClient.Decision(status, null, null, null, null, null);
     }
 
     /**
@@ -224,13 +223,34 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
         return switch (status) {
             case "SATISFIED", "MFA_NOT_REQUIRED" -> chain.filter(clean);
             case "TOKEN_INVALID" -> write(exchange, HttpStatus.UNAUTHORIZED, status);
-            case "MFA_REQUIRED" -> write(exchange, HttpStatus.FORBIDDEN, status, "需要完成 MFA 验证", challenge(decision));
+            case "MFA_REQUIRED" -> validChallenge(decision)
+                    ? write(exchange, HttpStatus.FORBIDDEN, status, "需要完成 MFA 验证", challenge(decision))
+                    : write(exchange, HttpStatus.SERVICE_UNAVAILABLE, "MFA_IAM_UNAVAILABLE");
+            case "MFA_PENDING" -> write(exchange, HttpStatus.FORBIDDEN, status, "请先在 IAM 页面完成验证", null);
             case "MFA_ACCESS_LIMIT_EXCEEDED", "MFA_VERIFY_THROTTLED" ->
                     write(exchange, HttpStatus.TOO_MANY_REQUESTS, status);
             case "MFA_IAM_UNAVAILABLE", "MFA_BUSINESS_COUNTER_UNAVAILABLE" ->
                     write(exchange, HttpStatus.SERVICE_UNAVAILABLE, status);
             default -> write(exchange, HttpStatus.FORBIDDEN, status);
         };
+    }
+
+    /** 校验公开托管链接结构。IAM 的公开 Issuer 可与内省地址不同，接入方还须核对登记的 Issuer。 */
+    private boolean validChallenge(SensitiveMfaIamClient.Decision decision) {
+        if (decision.challengeId() == null || !decision.challengeId().matches(HANDLE_PATTERN)
+                || decision.expiresIn() == null || decision.expiresIn() <= 0 || decision.verificationUri() == null) {
+            return false;
+        }
+        try {
+            URI page = URI.create(decision.verificationUri());
+            return ("https".equalsIgnoreCase(page.getScheme()) || "http".equalsIgnoreCase(page.getScheme()))
+                    && page.getHost() != null && page.getUserInfo() == null && page.getRawQuery() == null
+                    && page.getRawPath().endsWith(HANDOFF_PATH) && page.normalize().equals(page)
+                    && page.getRawFragment() != null && page.getRawFragment().matches(HANDLE_PATTERN)
+                    && !page.getRawFragment().equals(decision.challengeId());
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     /**
@@ -240,6 +260,7 @@ public class SensitiveMfaGlobalFilter implements GlobalFilter, Ordered {
         Map<String, Object> result = new TreeMap<>();
         result.put("mfa_token", decision.challengeId());
         result.put("expiresIn", decision.expiresIn());
+        result.put("verification_uri", decision.verificationUri());
         result.put("factors", decision.factors());
         return result;
     }

@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.StringUtils;
 import org.springframework.web.reactive.function.BodyInserters;
@@ -40,7 +41,6 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public class SensitiveMfaIamClient {
     static final String CHECK_PATH = "/oauth2/mfa/gateway/check";
-    static final String VERIFY_PATH = "/oauth2/mfa/gateway/verify";
     private static final String INTROSPECTION_PATH = "/oauth2/introspect";
     private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(5);
     private final URI introspectionUri;
@@ -57,24 +57,18 @@ public class SensitiveMfaIamClient {
         this.webClient = webClient;
     }
 
-    /** 冷请求使用 Gateway 专用检查入口及服务端生成的操作 ID。 */
-    public Mono<Decision> check(String token, Source source) {
+    /** 首次检查生成操作编号。托管补验重试只提交原挑战，IAM 以此恢复原操作和策略。 */
+    public Mono<Decision> check(String token, Source source, String challenge) {
         var form = form(token, source);
-        form.set("max_age_seconds", "3600");
-        form.set("factors", "SMS,EMAIL,TOTP");
-        form.set("business_context", json.writeValueAsString(Map.of("operationId", UUID.randomUUID().toString(),
-                "metrics", Map.of())));
-        return post(endpoint(CHECK_PATH), form).retrieve()
-                .bodyToMono(Decision.class).timeout(CHECK_TIMEOUT);
-    }
-
-    /** 只向受管 IAM 校验入口转交原挑战、因素及验证码。 */
-    public Mono<Decision> verify(String token, Source source, String challenge, String factor, String code) {
-        var form = form(token, source);
-        form.set("mfa_token", challenge);
-        form.set("factor", factor);
-        form.set("code", code);
-        return post(endpoint(VERIFY_PATH), form).retrieve().bodyToMono(Decision.class).timeout(CHECK_TIMEOUT);
+        if (challenge == null) {
+            form.set("max_age_seconds", "3600");
+            form.set("factors", "SMS,EMAIL,TOTP");
+            form.set("business_context", json.writeValueAsString(Map.of("operationId", UUID.randomUUID().toString(),
+                    "metrics", Map.of())));
+        } else {
+            form.set("mfa_token", challenge);
+        }
+        return post(endpoint(CHECK_PATH), form).retrieve().bodyToMono(Decision.class).timeout(CHECK_TIMEOUT);
     }
 
     /** 构造只含可信网关来源和当前用户 Token 的表单。 */
@@ -135,7 +129,7 @@ public class SensitiveMfaIamClient {
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Decision(String status, String challengeId, Integer expiresIn, List<String> factors,
-                           Instant proofExpiresAt) {
+                           Instant proofExpiresAt, @JsonProperty("verification_uri") String verificationUri) {
         /** 不记录挑战句柄。 */
         @Override
         public String toString() {
