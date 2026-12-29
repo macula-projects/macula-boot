@@ -41,12 +41,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SensitiveMfaIamClientTest {
     /** 检查和校验都使用部署前缀以及原有受管凭据。 */
     @Test
-    void usesSeparateManagedEndpointsWithDeploymentPrefix() {
+    void checksInitialAndHostedRequestsAtTheSamePrefixedEndpoint() {
         List<ClientRequest> requests = new ArrayList<>();
         var web = WebClient.builder().exchangeFunction(request -> {
             requests.add(request);
             String reply = requests.size() == 1
-                    ? "{\"status\":\"MFA_REQUIRED\",\"challengeId\":\"challenge\"}"
+                    ? "{\"status\":\"MFA_REQUIRED\",\"challengeId\":\"challenge\",\"verification_uri\":\"page\"}"
                     : "{\"status\":\"SATISFIED\",\"proofExpiresAt\":\"%s\"}".formatted(Instant.now().plusSeconds(60));
             return Mono.just(ClientResponse.create(HttpStatus.OK).header(HttpHeaders.CONTENT_TYPE, "application/json")
                     .body(reply).build());
@@ -54,16 +54,17 @@ class SensitiveMfaIamClientTest {
         var client = new SensitiveMfaIamClient("https://iam.example/identity/oauth2/introspect", "client", "secret", web);
         var source = new SensitiveMfaIamClient.Source("mobile", List.of("/customer/mobile/**"), "rules",
                 "GET", "/customer/mobile/42", "127.0.0.1", "");
-        assertThat(client.check("user-token", source).block().challengeId()).isEqualTo("challenge");
-        assertThat(client.verify("user-token", source, "challenge", "email", "123456").block().proofExpiresAt()).isNotNull();
+        assertThat(client.check("user-token", source, null).block().verificationUri()).isEqualTo("page");
+        assertThat(client.check("user-token", source, "challenge").block().proofExpiresAt()).isNotNull();
         assertThat(requests).extracting(request -> request.url().getPath()).containsExactly(
-                "/identity/oauth2/mfa/gateway/check", "/identity/oauth2/mfa/gateway/verify");
+                "/identity/oauth2/mfa/gateway/check", "/identity/oauth2/mfa/gateway/check");
         assertThat(requests).allSatisfy(request -> {
             assertThat(request.headers().getFirst("X-Macula-Mfa-Mode")).isNull();
             assertThat(request.headers().getFirst(HttpHeaders.AUTHORIZATION)).startsWith("Basic ");
         });
         assertThat(form(requests.get(0))).contains("token=user-token", "business_context=", "scene_value=mobile");
-        assertThat(form(requests.get(1))).contains("mfa_token=challenge", "factor=email", "code=123456");
+        assertThat(form(requests.get(1))).contains("mfa_token=challenge", "token=user-token", "scene_value=mobile")
+                .doesNotContain("business_context=", "factor=", "code=", "factors=", "max_age_seconds=");
     }
 
     /** 展开实际 WebClient 表单。 */

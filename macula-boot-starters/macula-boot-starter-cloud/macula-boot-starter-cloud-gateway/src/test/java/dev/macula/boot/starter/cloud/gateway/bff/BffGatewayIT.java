@@ -165,7 +165,8 @@ class BffGatewayIT {
                     .exchange().expectStatus().isForbidden();
             a.get().uri(API).header(HttpHeaders.HOST, HOST).cookie(session.getName(), session.getValue())
                     .exchange().expectStatus().isForbidden().expectBody().jsonPath("$.data.mfa_token")
-                    .isEqualTo(BffTestAuthorizationServer.CHALLENGE);
+                    .isEqualTo(BffTestAuthorizationServer.CHALLENGE).jsonPath("$.data.verification_uri")
+                    .isEqualTo(iam.origin() + "/business-mfa/handoff#" + "p".repeat(43));
             a.get().uri(API).header(HttpHeaders.HOST, HOST).cookie(session.getName(), session.getValue())
                     .headers(BffGatewayIT::mfa).exchange().expectStatus().isOk().expectBody()
                     .jsonPath("$.tenantId").isEqualTo(73).jsonPath("$.user").isEqualTo(BffTestAuthorizationServer.USER)
@@ -300,8 +301,6 @@ class BffGatewayIT {
     /** 写入共享敏感请求补验头。 */
     private static void mfa(HttpHeaders headers) {
         headers.set("X-Macula-Mfa-Token", BffTestAuthorizationServer.CHALLENGE);
-        headers.set("X-Macula-Mfa-Factor", "TOTP");
-        headers.set("X-Macula-Mfa-Code", BffTestAuthorizationServer.MFA_CODE);
     }
 
     /** 启动真实 Gateway 测试应用，并为当前应用登记 URL 角色。 */

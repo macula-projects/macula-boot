@@ -38,7 +38,15 @@ import reactor.core.publisher.Mono;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * 验证 IAM 拒绝、补验和放行都会经过同一网关边界。
@@ -55,8 +63,8 @@ class SensitiveMfaGlobalFilterTest {
     @Test
     void deniesBeyondIamWindowOnColdRequest() {
         when(cache.deadline(anyString())).thenReturn(Mono.empty());
-        when(client.check(eq("token"), any())).thenReturn(Mono.just(
-                new SensitiveMfaIamClient.Decision("MFA_ACCESS_LIMIT_EXCEEDED", null, null, null, null)));
+        when(client.check(eq("token"), any(), isNull())).thenReturn(Mono.just(
+                new SensitiveMfaIamClient.Decision("MFA_ACCESS_LIMIT_EXCEEDED", null, null, null, null, null)));
         var exchange = exchange("/customer/m%6fbile/42");
         var chain = mock(GatewayFilterChain.class);
         filter().filter(exchange, chain).block();
@@ -74,8 +82,9 @@ class SensitiveMfaGlobalFilterTest {
     void returnsChallengeInResultData() {
         when(cache.deadline(anyString())).thenReturn(Mono.empty());
         String challenge = "a".repeat(43);
-        when(client.check(eq("token"), any())).thenReturn(Mono.just(
-                new SensitiveMfaIamClient.Decision("MFA_REQUIRED", challenge, 240, List.of("EMAIL", "TOTP"), null)));
+        String uri = "https://iam.example/identity/business-mfa/handoff#" + "b".repeat(43);
+        when(client.check(eq("token"), any(), isNull())).thenReturn(Mono.just(
+                new SensitiveMfaIamClient.Decision("MFA_REQUIRED", challenge, 240, List.of("EMAIL", "TOTP"), null, uri)));
         var exchange = exchange("/customer/mobile/42");
         var chain = mock(GatewayFilterChain.class);
         filter().filter(exchange, chain).block();
@@ -91,6 +100,7 @@ class SensitiveMfaGlobalFilterTest {
         assertThat(body.has("mfa_token")).isFalse();
         var data = body.path("data");
         assertThat(data.path("mfa_token").asString()).isEqualTo(challenge);
+        assertThat(data.path("verification_uri").asString()).isEqualTo(uri);
         assertThat(data.path("expiresIn").asInt()).isEqualTo(240);
         assertThat(data.path("factors").valueStream().map(value -> value.asString())).containsExactly("EMAIL", "TOTP");
         verifyNoInteractions(chain);
@@ -118,30 +128,81 @@ class SensitiveMfaGlobalFilterTest {
         verifyNoInteractions(client, cache, chain);
     }
 
-    /** 只有完整的补验重试才调用校验，验证码不会传入业务链路。 */
+    /** 补验重试只提交原挑战号，转发前剥离挑战头。 */
     @Test
     void verifiesChallengeAndStripsProofHeaders() {
         var plain = exchange("/customer/mobile/42");
         String challenge = "a".repeat(43);
         var exchange = plain.mutate().request(plain.getRequest().mutate()
-                .header(SensitiveMfaGlobalFilter.TOKEN_HEADER, challenge)
-                .header(SensitiveMfaGlobalFilter.FACTOR_HEADER, "EMAIL")
-                .header(SensitiveMfaGlobalFilter.CODE_HEADER, "123456").build()).build();
+                .header(SensitiveMfaGlobalFilter.TOKEN_HEADER, challenge).build()).build();
         Instant expiresAt = Instant.now().plusSeconds(30);
-        when(client.verify(eq("token"), any(), eq(challenge), eq("EMAIL"), eq("123456"))).thenReturn(Mono.just(
-                new SensitiveMfaIamClient.Decision("SATISFIED", null, null, null, expiresAt)));
+        when(client.check(eq("token"), any(), eq(challenge))).thenReturn(Mono.just(
+                new SensitiveMfaIamClient.Decision("SATISFIED", null, null, null, expiresAt, null)));
         when(cache.remember(anyString(), eq(expiresAt))).thenReturn(Mono.empty());
         var chain = mock(GatewayFilterChain.class);
         when(chain.filter(any())).thenAnswer(invocation -> {
             ServerWebExchange downstream = invocation.getArgument(0);
-            assertThat(downstream.getRequest().getHeaders().getFirst(SensitiveMfaGlobalFilter.CODE_HEADER)).isNull();
+            assertThat(downstream.getRequest().getHeaders().getFirst(SensitiveMfaGlobalFilter.TOKEN_HEADER)).isNull();
             return Mono.empty();
         });
         filter().filter(exchange, chain).block();
         verify(chain).filter(any());
         verify(cache).remember(anyString(), eq(expiresAt));
-        verify(client).verify(eq("token"), any(), eq(challenge), eq("EMAIL"), eq("123456"));
+        verify(client).check(eq("token"), any(), eq(challenge));
         verifyNoMoreInteractions(client);
+    }
+
+    /** 缺失页面、非法来源格式、票据与挑战同值时禁止下发补验入口。 */
+    @Test
+    void rejectsMalformedHostedChallenges() {
+        when(cache.deadline(anyString())).thenReturn(Mono.empty());
+        var chain = mock(GatewayFilterChain.class);
+        String id = "a".repeat(43);
+        for (String uri : new String[] {null, "javascript:invalid", "https://iam.example/business-mfa/handoff#" + id,
+                "https://iam.example/business-mfa/handoff#short", "https://invalid host"}) {
+            when(client.check(eq("token"), any(), isNull())).thenReturn(Mono.just(
+                    new SensitiveMfaIamClient.Decision("MFA_REQUIRED", id, 60, List.of("TOTP"), null, uri)));
+            var request = exchange("/customer/mobile/42");
+            filter().filter(request, chain).block();
+            assertThat(request.getResponse().getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        }
+        verifyNoInteractions(chain);
+    }
+
+    /** 未完成的重试不能读缓存、重新创建挑战或按首次免验响应放行。 */
+    @Test
+    void retryRequiresCurrentProof() {
+        var chain = mock(GatewayFilterChain.class);
+        String challenge = "a".repeat(43);
+        for (String status : List.of("MFA_PENDING", "MFA_REQUIRED", "MFA_NOT_REQUIRED", "SATISFIED")) {
+            var request = exchange("/customer/mobile/42").mutate().request(builder ->
+                    builder.header(SensitiveMfaGlobalFilter.TOKEN_HEADER, challenge)).build();
+            when(client.check(eq("token"), any(), eq(challenge))).thenReturn(Mono.just(
+                    new SensitiveMfaIamClient.Decision(status, null, null, null, null, null)));
+            filter().filter(request, chain).block();
+            assertThat(request.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            if ("MFA_PENDING".equals(status)) {
+                var response = (MockServerHttpResponse) request.getResponse();
+                assertThat(json.readTree(response.getBodyAsString().block()).path("code").asString()).isEqualTo(status);
+            }
+        }
+        verifyNoInteractions(cache, chain);
+    }
+
+    /** 即使挑战头有效，也拒绝重复头与业务端提交的验证码或因素。 */
+    @Test
+    void rejectsDuplicateAndRetiredHeaders() {
+        var chain = mock(GatewayFilterChain.class);
+        for (String extra : List.of(SensitiveMfaGlobalFilter.TOKEN_HEADER, SensitiveMfaGlobalFilter.CODE_HEADER,
+                SensitiveMfaGlobalFilter.FACTOR_HEADER)) {
+            var request = exchange("/customer/mobile/42").mutate().request(builder -> builder.headers(headers -> {
+                headers.add(SensitiveMfaGlobalFilter.TOKEN_HEADER, "a".repeat(43));
+                headers.add(extra, "b".repeat(43));
+            })).build();
+            filter().filter(request, chain).block();
+            assertThat(request.getResponse().getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        verifyNoInteractions(cache, client, chain);
     }
 
     /** 普通路径也会去掉保留的补验头。 */

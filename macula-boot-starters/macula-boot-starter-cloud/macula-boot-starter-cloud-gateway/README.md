@@ -151,9 +151,11 @@ macula:
           - /customer/api/realname/**
 ```
 
-Starter 自动装配过滤器，默认复用 `spring.security.oauth2.resourceserver.opaquetoken.*` 的网关客户端凭据，向同一个 IAM 服务调用 `POST /oauth2/mfa/gateway/check` 和 `POST /oauth2/mfa/gateway/verify`。平台可提供自己的 `SensitiveMfaIamClient` Bean。空清单时请求直接通过此过滤器。
+Starter 自动装配过滤器，默认复用 `spring.security.oauth2.resourceserver.opaquetoken.*` 的网关客户端凭据。平台可提供自己的 `SensitiveMfaIamClient` Bean。空清单时请求直接通过此过滤器。
 
-网关 MFA 拒绝响应使用 `Result`。首次需要补验时返回 HTTP 403，`code` 为 `MFA_REQUIRED`，`data` 包含 `mfa_token`、`expiresIn`、`factors`。前端沿用 IAM 发码接口，重试时携带原 Access Token 及 `X-Macula-Mfa-Token`、`X-Macula-Mfa-Factor`、`X-Macula-Mfa-Code`。Gateway 在转发前移除这三个请求头。跨域部署需将它们加入允许头列表。
+首次检查和重试都由网关调用 IAM 的 `POST /oauth2/mfa/gateway/check`。首次需要补验时，网关返回 HTTP 403，`Result.code` 为 `MFA_REQUIRED`，`data` 包含 `mfa_token`、`expiresIn`、`factors` 和 `verification_uri`。应用核对链接属于已配置的公开 IAM Issuer 后完整打开，保留片段，避免将一次性链接写入日志。验证码、人机验证和发码均在 IAM 页面处理。
+
+返回应用后使用原认证重试原请求，仅增加 `X-Macula-Mfa-Token` 传回挑战编号。跨域入口需允许该请求头。BFF 写请求仍需携带 CSRF 头。网关以 `mfa_token` 代替首次请求的 `business_context`，由 IAM 按原操作检查。未完成时返回 403 `MFA_PENDING`，取消或过期不得继续业务操作。重试只接受带有效证明期限的 `SATISFIED`，转发前剥离补验头。业务写入按原有幂等约束处理。
 
 Gateway 在共享 Redis 存放已通过证明至 IAM 指定的到期时间。原认证授权通过且缓存命中时直接转发，MFA 过滤器无需调用 IAM，也不计入 IAM 限量。Access Token 的有效性和撤销由原 Gateway 认证链处理。实际经过 IAM 放行的请求才计入窗口，上限超额返回 HTTP 429。
 
@@ -642,7 +644,7 @@ macula:
 
 两个入口的 `/bff/**` 和业务请求均代理到同一个 Gateway。Vite 联调时为对应代理设置 `changeOrigin: false`，使 Gateway 分别收到 `Host: admin.example.test` 和 `Host: orders.example.test`。每个页面用相对路径调用自己的 BFF 和 API。在同一个浏览器分别登录后，退出一侧，另一侧的会话仍可使用。
 
-启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户、MFA 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。敏感业务发码辅助端点按实际 IAM 契约接入，示例使用可直接输入测试码的 TOTP。
+启用后，所有现有 Gateway HTTP API 路由接受 SPA 会话认证，无需逐条配置 BFF 路由。Gateway 复用原路由谓词、目标、URL 授权、租户、MFA 与内部 JWT 流程，并在出站前校验实际 HTTP 目标。服务发现路由支持 `lb://`、`lb:http://` 和 `lb:https://`。本地管理端点和 WebSocket 各自使用独立入口。敏感业务的验证交互由 IAM 托管，见[敏感接口 MFA](#敏感接口-mfa)。
 
 浏览器导航到 `GET /bff/login` 登录。前端调用 `GET /bff/session` 读取当前用户和 `csrf`，调用写操作及 `POST /bff/logout` 时传入 `X-BFF-CSRF`。未登录或会话结束时返回 `401`，临时依赖失败时 BFF 会话接口返回 `503`。登出结束当前登记的 BFF 会话。未登记 Host 访问 BFF 专用端点返回 `404`，普通 API 继续沿用既有规则。浏览器不调用 IAM Token 端点。
 
